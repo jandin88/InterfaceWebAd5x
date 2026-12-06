@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { dashboard } from './server.mjs';
 
@@ -96,11 +100,12 @@ test('inicia arquivo salvo com os canais IFS validados', async (t) => {
   t.after(() => app.close());
   await once(app, 'listening');
   const url = `http://127.0.0.1:${app.address().port}`;
-  const start = (slotId, code = 'secret') => fetch(`${url}/api/print`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fileName: 'peca.3mf', code, mappings: [{ toolId: 0, slotId }], leveling: false, flow: true }),
+  const start = (slotId, requestOrigin = url) => fetch(`${url}/api/print`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: requestOrigin },
+    body: JSON.stringify({ fileName: 'peca.3mf', mappings: [{ toolId: 0, slotId }], leveling: false, flow: true }),
   });
-  assert.equal((await start(4, 'incorreto')).status, 403);
+  assert.equal((await start(4, 'http://example.test')).status, 403);
+  assert.equal(command, undefined);
   assert.equal((await start(1)).status, 409);
   state = 'printing';
   assert.equal((await start(4)).status, 409);
@@ -140,6 +145,102 @@ test('inicia arquivo salvo com os canais IFS validados', async (t) => {
   assert.equal((await cancel('peca.3mf')).status, 409);
   assert.deepEqual(adjustment.payload.args, { coolingFan: 0 });
   state = 'pause';
+  const job = (action, fileName = 'peca.3mf') => fetch(`${url}/api/job`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: url }, body: JSON.stringify({ action, fileName }),
+  });
+  assert.equal((await job('pause')).status, 409);
+  assert.equal((await job('resume', 'outro.3mf')).status, 409);
+  assert.equal((await job('resume')).status, 200);
+  assert.deepEqual(adjustment.payload, { cmd: 'jobCtl_cmd', args: { jobID: '', action: 'continue' } });
+  state = 'printing';
+  assert.equal((await job('pause')).status, 200);
+  assert.deepEqual(adjustment.payload.args, { jobID: '', action: 'pause' });
+  state = 'pause';
   assert.equal((await cancel('peca.3mf')).status, 200);
   assert.deepEqual(adjustment.payload, { cmd: 'jobCtl_cmd', args: { jobID: '', action: 'cancel' } });
+});
+
+test('guarda fila, estoque e histórico no servidor e revalida a fila antes de imprimir', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'ad5x-test-'));
+  let state = 'ready';
+  let printFileName = '';
+  let materialColor = '#112233';
+  let starts = 0;
+  let printer;
+  let app;
+  t.after(async () => {
+    if (app?.listening) await new Promise(resolve => app.close(resolve));
+    if (printer?.listening) await new Promise(resolve => printer.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  });
+  printer = createServer((req, res) => {
+    req.resume();
+    if (req.url === '/printGcode') starts++;
+    res.end(JSON.stringify({ code: 0, detail: { status: state, printFileName, matlStationInfo: { slotInfos: [
+      { slotId: 2, hasFilament: true, materialName: 'PETG', materialColor },
+    ] } }, gcodeListDetail: ['peca.3mf', 'base.3mf'].map(gcodeFileName => ({
+      gcodeFileName, gcodeToolCnt: 1, gcodeToolDatas: [{ toolId: 0, materialName: 'PETG', materialColor: '#112233', filamentWeight: 70 }],
+    })) }));
+  }).listen(0, '127.0.0.1');
+  await once(printer, 'listening');
+  let url;
+  async function startPanel() {
+    app = dashboard({ origin: `http://127.0.0.1:${printer.address().port}`, serialNumber: 'serial', checkCode: 'secret',
+      stateFile: join(dir, 'state.json'), pollMs: 50 }).listen(0, '127.0.0.1');
+    await once(app, 'listening');
+    url = `http://127.0.0.1:${app.address().port}`;
+  }
+  await startPanel();
+  const get = async path => (await fetch(`${url}/api/${path}`)).json();
+  const post = (path, body, origin = url) => fetch(`${url}/api/${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body),
+  });
+  const waitForJob = async predicate => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const snapshot = await get('panel');
+      if (snapshot.history.some(predicate)) return snapshot;
+      await delay(50);
+    }
+    assert.fail('O histórico não registrou o evento da impressora');
+  };
+  assert.equal((await get('files'))[0].tools[0].weight, 70);
+  assert.equal((await post('queue', { action: 'add', fileName: 'peca.3mf' }, 'http://example.test')).status, 403);
+  assert.equal((await post('stock', { slotId: 2, grams: -10, color: materialColor, material: 'PETG' })).status, 400);
+  assert.equal((await post('stock', { slotId: 2, grams: 90, color: materialColor, material: 'PETG' })).status, 200);
+  assert.equal((await post('queue', { action: 'add', fileName: 'peca.3mf' })).status, 200);
+  assert.equal((await post('queue', { action: 'add', fileName: 'base.3mf' })).status, 200);
+  const [first, second] = (await get('panel')).queue;
+  assert.equal((await post('queue', { action: 'up', id: second.id })).status, 200);
+  assert.equal(starts, 0);
+
+  await new Promise(resolve => app.close(resolve));
+  await startPanel();
+  const snapshot = await get('panel');
+  assert.equal(snapshot.stock[2].grams, 90);
+  assert.deepEqual(snapshot.queue.map(item => item.fileName), ['base.3mf', 'peca.3mf']);
+  const print = { queueId: first.id, fileName: first.fileName, mappings: [{ toolId: 0, slotId: 2, slotColor: materialColor }] };
+  materialColor = '#445566';
+  assert.equal((await post('print', print)).status, 409);
+  assert.equal((await get('panel')).queue.length, 2);
+  materialColor = '#112233';
+  assert.equal((await post('print', print)).status, 200);
+  assert.equal(starts, 1);
+  assert.deepEqual((await get('panel')).queue.map(item => item.id), [second.id]);
+  assert.equal((await post('queue', { action: 'remove', id: second.id })).status, 200);
+  assert.equal((await get('panel')).queue.length, 0);
+
+  printFileName = 'peca.3mf';
+  state = 'printing';
+  await waitForJob(job => job.state === 'printing');
+  state = 'canceling';
+  await waitForJob(job => job.events.some(event => event.state === 'canceling'));
+  state = 'pause';
+  await waitForJob(job => !job.endedAt && job.state === 'pause');
+  state = 'completed';
+  await waitForJob(job => job.endedAt && job.state === 'completed');
+  await new Promise(resolve => app.close(resolve));
+  await startPanel();
+  const { history } = await get('panel');
+  assert.equal(history.length, 1);
+  assert.deepEqual(history[0].events.map(event => event.state), ['printing', 'canceling', 'pause', 'completed']);
 });

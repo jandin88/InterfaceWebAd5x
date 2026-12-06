@@ -1,6 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createHash, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { observeJob, panelStore } from './panel-state.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
@@ -11,6 +14,8 @@ const number = value => typeof value === 'number' && Number.isFinite(value) ? va
 const string = value => typeof value === 'string' ? value : '';
 const validColor = value => /^#[\da-f]{6}$/i.test(value);
 const cancellableStates = new Set(['printing', 'heating', 'pause', 'paused', 'pausing']);
+const pausedStates = new Set(['pause', 'paused']);
+const readyStates = new Set(['ready', 'idle', 'completed']);
 const adjustments = new Map([
   ['speed', ['printerCtl_cmd', 'speed', 50, 500]],
   ['fan', ['printerCtl_cmd', 'coolingFan', 0, 100]],
@@ -24,6 +29,7 @@ function listFiles(data) {
   return files.map(file => {
     const tools = Array.isArray(file?.gcodeToolDatas) ? file.gcodeToolDatas.map(tool => ({
       id: tool?.toolId, material: string(tool?.materialName), color: string(tool?.materialColor),
+      weight: number(tool?.filamentWeight) > 0 ? tool.filamentWeight : null,
     })) : [];
     const validTools = tools.length >= 1 && tools.length <= 4 && tools.length === file?.gcodeToolCnt
       && new Set(tools.map(tool => tool.id)).size === tools.length
@@ -42,6 +48,8 @@ function status(detail) {
     name: string(detail.name), firmware: string(detail.firmwareVersion), state: string(detail.status),
     file: string(detail.printFileName), error: string(detail.errorCode),
     canCancel: Boolean(string(detail.printFileName)) && cancellableStates.has(detail.status),
+    jobAction: !detail.errorCode && string(detail.printFileName)
+      ? detail.status === 'printing' ? 'pause' : pausedStates.has(detail.status) ? 'resume' : null : null,
     progress: progress === null ? null : Math.round(100 * Math.min(1, Math.max(0, progress))),
     elapsed: number(detail.printDuration), remaining: number(detail.estimatedTime),
     layer: number(detail.printLayer), totalLayers: number(detail.targetPrintLayer),
@@ -56,11 +64,14 @@ function status(detail) {
   };
 }
 
-export function dashboard({ origin, serialNumber, checkCode }) {
+export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs = 5000 }) {
   const pending = new Map();
+  const store = panelStore(stateFile);
   let starting = false;
-  let cancelling = false;
+  let startingQueueId;
+  let controllingJob = false;
   let lastStart = -Infinity;
+  let historyUnavailable = false;
   function printerRequest(path, fields, timeout = 4500) {
     return fetch(new URL(path, origin), {
       ...(fields ? {
@@ -99,7 +110,17 @@ export function dashboard({ origin, serialNumber, checkCode }) {
           await response.body?.cancel();
           throw new Error('HTTP da impressora');
         }
-        return response.json();
+        const data = await response.json();
+        if (path === '/detail' && data?.code === 0 && typeof data.detail?.status === 'string') {
+          try {
+            await store.update(state => observeJob(state, status(data.detail)));
+            historyUnavailable = false;
+          } catch {
+            if (!historyUnavailable) console.error('Não foi possível salvar o histórico do painel AD5X.');
+            historyUnavailable = true;
+          }
+        }
+        return data;
       })().finally(() => pending.delete(path)));
     }
     return pending.get(path);
@@ -160,15 +181,13 @@ export function dashboard({ origin, serialNumber, checkCode }) {
     return checks;
   }
 
-  async function handleCommand(req, send, command, requireCode) {
+  async function handleCommand(req, send, command) {
     if (!origin) return send(503, { error: 'Preencha AD5X_HOST com o IP da impressora.' });
     if (!serialNumber || !checkCode) return send(503, { error: 'Configure as credenciais da impressora.' });
-    if (!requireCode) {
-      const { origin: requestOrigin, host, 'sec-fetch-site': fetchSite } = req.headers;
-      if (!host || (requestOrigin !== `http://${host}` && requestOrigin !== `https://${host}`)
-        || (fetchSite && fetchSite !== 'same-origin')) {
-        return send(403, { error: 'Abra o painel para enviar o ajuste.' });
-      }
+    const { origin: requestOrigin, host, 'sec-fetch-site': fetchSite } = req.headers;
+    if (!host || (requestOrigin !== `http://${host}` && requestOrigin !== `https://${host}`)
+      || (fetchSite && fetchSite !== 'same-origin')) {
+      return send(403, { error: 'Abra o painel para enviar o comando.' });
     }
     if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       return send(415, { error: 'Envie a seleção em JSON.' });
@@ -188,9 +207,12 @@ export function dashboard({ origin, serialNumber, checkCode }) {
     } catch {
       return send(400, { error: 'Seleção inválida.' });
     }
-    if (requireCode && selection?.code !== checkCode) return send(403, { error: 'Código LAN incorreto.' });
     if (!selection || typeof selection !== 'object' || Array.isArray(selection)) return send(400, { error: 'Seleção inválida.' });
-    return command(selection, send);
+    try {
+      return await command(selection, send);
+    } catch {
+      return send(500, { error: 'Não foi possível acessar os dados salvos do painel.' });
+    }
   }
 
   async function adjustPrint({ setting, value }, send) {
@@ -214,44 +236,107 @@ export function dashboard({ origin, serialNumber, checkCode }) {
     }
   }
 
-  async function cancelPrint({ fileName }, send) {
+  async function jobCommand({ fileName, action }, send, cancelling = false) {
+    if (!cancelling && !['pause', 'resume'].includes(action)) return send(400, { error: 'Comando de impressão desconhecido.' });
     if (typeof fileName !== 'string' || !fileName) return send(400, { error: 'Informe o arquivo em impressão.' });
-    if (cancelling) return send(409, { error: 'Já há um cancelamento em andamento.' });
-    cancelling = true;
+    if (controllingJob) return send(409, { error: 'Já há um comando de impressão em andamento.' });
+    controllingJob = true;
     let sent = false;
     try {
       const data = await query('/detail');
       if (data.code !== 0 || typeof data.detail?.status !== 'string') throw new Error('Status indisponível');
       const current = status(data.detail);
-      if (!current.canCancel || current.file !== fileName) {
-        return send(409, { error: 'Esse arquivo não está mais em impressão.' });
+      if (current.file !== fileName || (cancelling ? !current.canCancel : current.jobAction !== action)) {
+        return send(409, { error: 'O estado da impressão mudou. Confira o painel antes de tentar novamente.' });
       }
       sent = true;
-      const code = await control('jobCtl_cmd', { jobID: '', action: 'cancel' });
-      if (code !== 0) return send(409, { error: `A AD5X recusou o cancelamento (código ${code}).` });
+      const code = await control('jobCtl_cmd', { jobID: '', action: cancelling ? 'cancel' : action === 'resume' ? 'continue' : 'pause' });
+      if (code !== 0) return send(409, { error: `A AD5X recusou o comando (código ${code}).` });
+      if (cancelling) await store.update(state => {
+        if (state.active?.file === fileName) state.active.cancelRequestedAt = Date.now();
+      }).catch(() => {});
       return send(200, { ok: true });
     } catch {
-      return send(502, { error: sent ? 'Cancelamento sem confirmação. Confira a tela da AD5X.' : 'Não foi possível consultar a impressão atual.' });
+      return send(502, { error: sent ? 'Comando sem confirmação. Confira a tela da AD5X.' : 'Não foi possível consultar a impressão atual.' });
     } finally {
-      cancelling = false;
+      controllingJob = false;
     }
+  }
+
+  async function changeQueue({ action, id, fileName }, send) {
+    if (!['add', 'remove', 'up', 'down'].includes(action)) return send(400, { error: 'Ação da fila desconhecida.' });
+    if (action === 'add') {
+      if (typeof fileName !== 'string' || !fileName) return send(400, { error: 'Informe o arquivo da impressora.' });
+      const files = await query('/gcodeList').then(listFiles).catch(() => null);
+      if (!files) return send(502, { error: 'Não foi possível consultar os arquivos da AD5X.' });
+      if (!files.some(file => file.name === fileName && file.tools.length)) {
+        return send(404, { error: 'Arquivo com dados de filamento não encontrado na impressora.' });
+      }
+    } else if (typeof id !== 'string') {
+      return send(400, { error: 'Informe um item da fila.' });
+    }
+    const result = await store.update(({ queue }) => {
+      if (action === 'add') {
+        if (queue.some(item => item.fileName === fileName)) return [409, { error: 'Esse arquivo já está na fila.' }];
+        if (queue.length >= 100) return [409, { error: 'A fila está cheia.' }];
+        queue.push({ id: randomUUID(), fileName, addedAt: Date.now() });
+      } else {
+        if (id === startingQueueId) return [409, { error: 'Esse item está sendo enviado à impressora.' }];
+        const index = queue.findIndex(item => item.id === id);
+        if (index < 0) return [404, { error: 'Esse item já saiu da fila.' }];
+        if (action === 'remove') queue.splice(index, 1);
+        else {
+          const target = index + (action === 'up' ? -1 : 1);
+          if (target >= 0 && target < queue.length) [queue[target], queue[index]] = [queue[index], queue[target]];
+        }
+      }
+      return [200, { queue }];
+    });
+    return send(...result);
+  }
+
+  async function changeStock({ slotId, grams, material, color }, send) {
+    if (!Number.isInteger(slotId) || slotId < 1 || slotId > 4 || (grams !== null && (!Number.isFinite(grams) || grams < 0 || grams > 30000))) {
+      return send(400, { error: 'Informe um canal IFS e o peso restante entre 0 e 30.000 g.' });
+    }
+    if (grams !== null) {
+      const reading = await query('/detail').catch(() => null);
+      if (reading?.code !== 0 || !reading.detail) return send(502, { error: 'Não foi possível consultar os canais da AD5X.' });
+      const slot = status(reading.detail).slots.find(item => item.id + 1 === slotId);
+      if (!slot?.loaded || !slot.material || !validColor(slot.color) || slot.color !== color || slot.material !== material) {
+        return send(409, { error: 'O filamento do canal mudou ou está sem identificação. Confira a leitura do IFS.' });
+      }
+    }
+    const stock = await store.update(data => {
+      if (grams === null) delete data.stock[slotId];
+      else data.stock[slotId] = { grams, material, color, updatedAt: Date.now() };
+      return data.stock;
+    });
+    return send(200, { stock });
   }
 
   async function startPrint(selection, send) {
     if (starting || Date.now() - lastStart < 10000) return send(409, { error: 'Aguarde a confirmação da última solicitação na impressora.' });
-    const { fileName, mappings, leveling = true, flow = false } = selection;
+    const { fileName, mappings, leveling = true, flow = false, queueId } = selection;
     if (typeof leveling !== 'boolean' || typeof flow !== 'boolean') return send(400, { error: 'Selecione as opções de preparação.' });
     if (typeof fileName !== 'string' || !Array.isArray(mappings) || mappings.length < 1 || mappings.length > 4) {
       return send(400, { error: 'Selecione o arquivo e os canais IFS.' });
     }
 
     starting = true;
+    startingQueueId = typeof queueId === 'string' ? queueId : undefined;
     let sent = false;
     try {
+      if (queueId !== undefined) {
+        const { queue } = await store.read();
+        if (!queue.some(item => item.id === queueId && item.fileName === fileName)) {
+          return send(409, { error: 'Esse arquivo já saiu da fila. Atualize o painel.' });
+        }
+      }
       const [detail, files] = await Promise.all([query('/detail'), query('/gcodeList')]);
       if (detail.code !== 0 || typeof detail.detail?.status !== 'string') throw new Error('Status indisponível');
       const printer = status(detail.detail);
-      if (!['ready', 'idle', 'completed'].includes(printer.state) || printer.error) {
+      if (!readyStates.has(printer.state) || printer.error) {
         return send(409, { error: 'Aguarde a impressora ficar pronta para iniciar.' });
       }
       const file = listFiles(files).find(item => item.name === fileName);
@@ -259,12 +344,13 @@ export function dashboard({ origin, serialNumber, checkCode }) {
       const materialMappings = file.tools.map(tool => {
         const entry = mappings.find(mapping => mapping?.toolId === tool.id);
         const slot = printer.slots.find(item => item.id + 1 === entry?.slotId);
-        if (!slot?.loaded || slot.material.toUpperCase() !== tool.material.toUpperCase() || !validColor(slot.color)) return null;
+        if (!slot?.loaded || slot.material.toUpperCase() !== tool.material.toUpperCase() || !validColor(slot.color)
+          || (entry.slotColor !== undefined && entry.slotColor !== slot.color)) return null;
         return { toolId: tool.id, slotId: slot.id + 1, materialName: tool.material, toolMaterialColor: tool.color, slotMaterialColor: slot.color };
       });
       if (!materialMappings.length || materialMappings.length !== mappings.length || materialMappings.includes(null)
         || new Set(materialMappings.map(mapping => mapping.slotId)).size !== materialMappings.length) {
-        return send(409, { error: 'Escolha um canal carregado e compatível para cada filamento, sem repetir canais.' });
+        return send(409, { error: 'Confira se os canais selecionados continuam carregados com a cor e o material exibidos, sem repetir canais.' });
       }
 
       lastStart = Date.now();
@@ -283,6 +369,13 @@ export function dashboard({ origin, serialNumber, checkCode }) {
         lastStart = -Infinity;
         return send(409, { error: `A AD5X recusou o início (código ${result.code}). Confira a tela da impressora.` });
       }
+      if (startingQueueId) {
+        try {
+          await store.update(state => { state.queue = state.queue.filter(item => item.id !== queueId); });
+        } catch {
+          return send(200, { ok: true, warning: 'A impressão foi aceita. O item ainda pode aparecer na fila porque a atualização falhou.' });
+        }
+      }
       return send(200, { ok: true });
     } catch {
       return send(502, { error: sent
@@ -290,11 +383,16 @@ export function dashboard({ origin, serialNumber, checkCode }) {
         : 'Não foi possível verificar os arquivos e os canais da AD5X.' });
     } finally {
       starting = false;
+      startingQueueId = undefined;
     }
   }
 
-  const commands = new Map([['/api/print', startPrint], ['/api/adjust', adjustPrint], ['/api/cancel', cancelPrint]]);
-  return createServer(async (req, res) => {
+  const commands = new Map([
+    ['/api/print', startPrint], ['/api/adjust', adjustPrint], ['/api/job', jobCommand],
+    ['/api/cancel', (selection, send) => jobCommand(selection, send, true)],
+    ['/api/queue', changeQueue], ['/api/stock', changeStock],
+  ]);
+  const app = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
@@ -309,9 +407,17 @@ export function dashboard({ origin, serialNumber, checkCode }) {
       res.setHeader('Allow', method);
       return send(405, { error: 'Método não permitido.' });
     }
-    if (command) return handleCommand(req, send, command, path === '/api/print');
+    if (command) return handleCommand(req, send, command);
     if (path === '/healthz') return send(200, { ok: true });
     if (path === '/api/diagnostics') return send(200, await diagnose());
+    if (path === '/api/panel') {
+      try {
+        const { queue, stock, history, active } = await store.read();
+        return send(200, { queue, stock, history: active ? [active, ...history] : history });
+      } catch {
+        return send(500, { error: 'Não foi possível acessar os dados salvos do painel.' });
+      }
+    }
     const asset = assets.get(path);
     if (asset) {
       try {
@@ -364,11 +470,30 @@ export function dashboard({ origin, serialNumber, checkCode }) {
       return send(502, { error: 'Sem resposta válida da AD5X. Confira o IP, o modo LAN e a porta 8898.' });
     }
   });
+  if (stateFile && origin && serialNumber && checkCode) {
+    let timer;
+    let monitoring;
+    app.on('listening', () => {
+      monitoring = true;
+      const poll = async () => {
+        await query('/detail').catch(() => {});
+        if (monitoring) timer = setTimeout(poll, pollMs).unref();
+      };
+      poll();
+    });
+    app.on('close', () => {
+      monitoring = false;
+      clearTimeout(timer);
+    });
+  }
+  return app;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { AD5X_HOST, AD5X_SERIAL, AD5X_CHECK_CODE } = process.env;
+  const { AD5X_HOST, AD5X_SERIAL, AD5X_CHECK_CODE, PANEL_DATA_DIR = 'data' } = process.env;
   const host = AD5X_HOST?.trim();
-  dashboard({ origin: host ? `http://${host}:8898` : undefined, serialNumber: AD5X_SERIAL, checkCode: AD5X_CHECK_CODE })
+  const printerKey = createHash('sha256').update(AD5X_SERIAL || 'default').digest('hex').slice(0, 16);
+  dashboard({ origin: host ? `http://${host}:8898` : undefined, serialNumber: AD5X_SERIAL, checkCode: AD5X_CHECK_CODE,
+    stateFile: join(PANEL_DATA_DIR, `${printerKey}.json`) })
     .listen(8080, '0.0.0.0', () => console.log('Painel AD5X ouvindo na porta 8080.'));
 }

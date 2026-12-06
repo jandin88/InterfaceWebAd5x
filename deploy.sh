@@ -50,7 +50,7 @@ restore_previous() {
 }
 
 if ! sudo docker run -d --name "$container" --restart unless-stopped \
-    --env-file "$env_file" -p 8080:8080 "$image" >/dev/null 2>&1; then
+    --env-file "$env_file" -v ad5x-dashboard-data:/app/data -p 8080:8080 "$image" >/dev/null 2>&1; then
     printf 'Não foi possível criar o novo contêiner. Confira a porta 8080 e o arquivo de configuração.\n' >&2
     restore_previous
     exit 1

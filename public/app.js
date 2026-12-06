@@ -14,11 +14,17 @@ const states = new Map([
   ['paused', 'Pausada'],
   ['canceling', 'Interrompendo impressão'],
   ['cancel', 'Cancelada'],
+  ['cancelled', 'Cancelada'],
   ['completed', 'Concluída'],
   ['error', 'Erro na impressora'],
+  ['unconfirmed', 'Conclusão não confirmada'],
 ]);
-const activeStates = new Set(['printing', 'pause', 'paused', 'pausing', 'heating']);
-const lastJobKey = 'ad5x-last-job';
+const stateLabel = state => states.get(state) ?? state;
+const readyStates = new Set(['ready', 'idle', 'completed']);
+const validColor = color => /^#[\da-f]{6}$/i.test(color);
+const gramsText = grams => `${grams.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} g`;
+const dateText = at => new Date(at).toLocaleString('pt-BR');
+const validSlot = slot => slot?.loaded && slot.material && validColor(slot.color);
 const chartHistoryKey = 'ad5x-temperature-history';
 const minute = 60 * 1000;
 const chartHistoryLimit = 30 * minute;
@@ -26,9 +32,11 @@ const chartSampleLimit = 1800;
 const samples = restoreTemperatureSamples();
 const fileThumbnailUrl = name => `/api/file-thumbnail?${new URLSearchParams({ name })}`;
 const lastJobThumbnail = el('last-job-thumbnail');
-let lastJob;
+let legacyLastJob;
+let printerReading;
+let panel = { queue: [], stock: {}, history: [] };
 
-try { lastJob = JSON.parse(localStorage.getItem(lastJobKey)); } catch {}
+try { legacyLastJob = JSON.parse(localStorage.getItem('ad5x-last-job')); } catch {}
 lastJobThumbnail.addEventListener('load', () => { lastJobThumbnail.hidden = false; });
 lastJobThumbnail.addEventListener('error', () => { lastJobThumbnail.hidden = true; });
 
@@ -39,7 +47,7 @@ const appearanceOptions = {
   files: ['gallery', 'list'],
   chart: ['10', '5', '30'],
 };
-const configurablePanels = ['temperature-panel', 'filament-panel', 'last-job-panel', 'file-panel'];
+const configurablePanels = ['temperature-panel', 'filament-panel', 'last-job-panel', 'file-panel', 'queue-panel', 'history-panel'];
 const appearanceKey = 'ad5x-appearance';
 const appearanceForm = el('appearance-form');
 const systemDarkTheme = matchMedia('(prefers-color-scheme: dark)');
@@ -85,28 +93,18 @@ systemDarkTheme.addEventListener('change', () => {
   renderTemperatures();
 });
 
-function renderLastJob(data, at = Date.now(), retryThumbnail = false) {
-  if (data?.file && activeStates.has(data.state)) {
-    lastJob = { file: data.file, progress: data.progress, at, completed: false };
-  } else if (data?.state === 'completed') {
-    const file = data.file || lastJob?.file;
-    if (file && (lastJob?.file !== file || !lastJob.completed)) {
-      lastJob = { file, progress: 100, at, completed: true };
-    }
-  }
-  if (!lastJob) return;
-
-  try { localStorage.setItem(lastJobKey, JSON.stringify(lastJob)); } catch {}
+function renderLastJob(retryThumbnail = false) {
+  const lastJob = panel.history[0] ?? legacyLastJob;
+  if (!lastJob?.file) return;
   put('last-job-file', lastJob.file);
   const thumbnailUrl = fileThumbnailUrl(lastJob.file);
   if (lastJobThumbnail.getAttribute('src') !== thumbnailUrl || (retryThumbnail && lastJobThumbnail.hidden)) {
     lastJobThumbnail.hidden = true;
     lastJobThumbnail.src = thumbnailUrl;
   }
-  const sameActiveJob = data?.file === lastJob.file && activeStates.has(data.state);
-  put('last-job-state', lastJob.completed ? 'Concluída' : sameActiveJob ? states.get(data.state) : 'Conclusão não confirmada');
-  const progress = lastJob.progress === null ? '' : ` · ${lastJob.progress}%`;
-  put('last-job-reading', `Última leitura: ${new Date(lastJob.at).toLocaleString('pt-BR')}${progress}`);
+  put('last-job-state', lastJob.state ? stateLabel(lastJob.state) : lastJob.completed ? 'Concluída' : 'Conclusão não confirmada');
+  const progress = Number.isFinite(lastJob.progress) ? ` · ${lastJob.progress}%` : '';
+  put('last-job-reading', `Último registro: ${dateText(lastJob.updatedAt ?? lastJob.at)}${progress}`);
 }
 
 function renderFinish(data, at) {
@@ -202,7 +200,24 @@ function temperature(value) {
   return value === null ? missing : `${Math.round(value)} °C`;
 }
 
-function renderSlots(slots, activeSlot) {
+function colorSwatch(color) {
+  const swatch = document.createElement('span');
+  swatch.className = 'swatch';
+  swatch.style.backgroundColor = color;
+  return swatch;
+}
+
+function spoolFor(slot) {
+  if (!validSlot(slot)) return;
+  const saved = panel.stock[slot.id + 1];
+  return saved?.color === slot.color && saved.material === slot.material ? saved : undefined;
+}
+
+let slotsSignature;
+function renderSlots(slots = printerReading?.slots ?? [], activeSlot = printerReading?.activeSlot) {
+  const signature = JSON.stringify([slots, activeSlot, panel.stock]);
+  if (signature === slotsSignature) return;
+  slotsSignature = signature;
   el('slots').replaceChildren(...Array.from({ length: 4 }, (_, id) => {
     const slot = slots.find(item => item.id === id);
     const item = document.createElement('li');
@@ -211,14 +226,26 @@ function renderSlots(slots, activeSlot) {
     item.toggleAttribute('data-active', active);
     label.textContent = `Canal ${id + 1}${active ? ' · Em uso' : ''}`;
     item.append(label);
-    if (slot?.loaded && /^#[\da-f]{6}$/i.test(slot.color)) {
+    if (slot?.loaded && validColor(slot.color)) {
       item.style.setProperty('--slot-color', slot.color);
-      const swatch = document.createElement('span');
-      swatch.className = 'swatch';
-      swatch.style.backgroundColor = slot.color;
-      item.append(swatch);
+      item.append(colorSwatch(slot.color));
     }
     item.append(slot?.loaded === false ? 'Vazio' : slot?.material || (slot?.loaded ? 'Carregado' : missing));
+    const saved = panel.stock[id + 1];
+    const matching = spoolFor(slot);
+    if (validSlot(slot) || saved) {
+      const note = document.createElement('small');
+      note.className = 'stock-note';
+      note.textContent = matching ? `${gramsText(matching.grams)} restantes` : saved
+        ? 'Peso de uma leitura anterior' : 'Peso não informado';
+      const edit = document.createElement('button');
+      edit.className = 'secondary-button compact-button';
+      edit.type = 'button';
+      edit.textContent = matching ? 'Editar peso' : 'Estoque';
+      edit.setAttribute('aria-label', `Estoque do canal ${id + 1}`);
+      edit.addEventListener('click', () => openStock(id));
+      item.append(note, edit);
+    }
     return item;
   }));
 }
@@ -240,7 +267,8 @@ function ifsErrorMessage(code) {
 }
 
 function renderIfs(data) {
-  renderSlots(data?.slots ?? [], data?.activeSlot);
+  printerReading = data;
+  renderSlots();
   const code = data?.error?.trim().toUpperCase() ?? '';
   const explanation = ifsErrorMessage(code);
   const message = explanation ? `${code} · ${explanation}` : data ? '' : 'Leitura do IFS indisponível.';
@@ -277,6 +305,13 @@ async function read(path, options = {}) {
   const data = await response.json();
   if (!response.ok) throw new Error(data.error);
   return data;
+}
+
+function post(path, body, timeout = 15000) {
+  return read(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeout),
+    body: JSON.stringify(body),
+  });
 }
 
 const diagnosticsDialog = el('diagnostics-dialog');
@@ -316,18 +351,46 @@ diagnosticsRetry.addEventListener('click', testConnection);
 
 const stopDialog = el('stop-dialog');
 const stopButton = el('job-stop');
+const jobToggle = el('job-toggle');
 let activeStopFile;
 let confirmedStopFile;
 let sendingStop = false;
+let sendingJob = false;
+let jobCommandPending;
 
-function renderStop(data) {
+function renderJobControls(data) {
   activeStopFile = data?.canCancel ? data.file : undefined;
   stopButton.hidden = !activeStopFile;
-  stopButton.disabled = sendingStop;
+  stopButton.disabled = sendingStop || sendingJob;
+  const action = data?.jobAction;
+  if (jobCommandPending && (jobCommandPending.file !== data?.file || jobCommandPending.action !== action
+    || Date.now() >= jobCommandPending.expiresAt)) jobCommandPending = undefined;
+  jobToggle.hidden = !action;
+  jobToggle.disabled = sendingJob || sendingStop || Boolean(jobCommandPending);
+  jobToggle.textContent = action === 'resume' ? 'Retomar impressão' : 'Pausar impressão';
 }
 
+jobToggle.addEventListener('click', async () => {
+  const { jobAction: action, file } = printerReading ?? {};
+  if (!action || !file || jobToggle.disabled) return;
+  sendingJob = true;
+  renderJobControls(printerReading);
+  put('job-stop-message', action === 'pause' ? 'Solicitando pausa…' : 'Solicitando retomada…');
+  try {
+    await post('/api/job', { fileName: file, action });
+    jobCommandPending = { action, file, expiresAt: Date.now() + 10000 };
+    put('job-stop-message', 'Comando recebido pela AD5X. Acompanhe o estado no painel.');
+    refresh();
+  } catch (error) {
+    put('job-stop-message', error.message || 'Comando sem confirmação. Confira a tela da AD5X.');
+  } finally {
+    sendingJob = false;
+    renderJobControls(printerReading);
+  }
+});
+
 stopButton.addEventListener('click', () => {
-  if (!activeStopFile || sendingStop) return;
+  if (!activeStopFile || stopButton.disabled) return;
   confirmedStopFile = activeStopFile;
   put('stop-file', confirmedStopFile);
   stopDialog.returnValue = '';
@@ -340,7 +403,8 @@ stopDialog.addEventListener('close', async () => {
     put('job-stop-message', 'A impressão mudou. Confira o estado atual da AD5X.');
     return;
   }
-  sendingStop = stopButton.disabled = true;
+  sendingStop = true;
+  renderJobControls(printerReading);
   put('job-stop-message', 'Enviando pedido de cancelamento…');
   try {
     await read('/api/cancel', {
@@ -352,8 +416,56 @@ stopDialog.addEventListener('close', async () => {
   } catch (error) {
     put('job-stop-message', error.name === 'Error' ? error.message : 'Cancelamento sem confirmação. Confira a tela da AD5X.');
   } finally {
-    sendingStop = stopButton.disabled = false;
+    sendingStop = false;
+    renderJobControls(printerReading);
   }
+});
+
+const stockDialog = el('stock-dialog');
+const stockGrams = el('stock-grams');
+let editingStock;
+let savingStock = false;
+
+function openStock(id) {
+  const slot = printerReading?.slots.find(item => item.id === id);
+  editingStock = { id, slot };
+  const saved = spoolFor(slot);
+  const label = el('stock-slot');
+  label.textContent = `Canal ${id + 1}`;
+  if (validSlot(slot)) label.append(` · ${slot.material} `, colorSwatch(slot.color), slot.color.toUpperCase());
+  put('stock-message', validSlot(slot) ? '' : 'O IFS precisa informar o filamento carregado para salvar um peso.');
+  stockGrams.value = saved?.grams ?? '';
+  stockGrams.disabled = el('stock-save').disabled = !validSlot(slot);
+  el('stock-clear').hidden = !panel.stock[id + 1];
+  stockDialog.showModal();
+}
+
+async function saveStock(grams) {
+  if (savingStock || !editingStock) return;
+  savingStock = true;
+  el('stock-save').disabled = el('stock-clear').disabled = el('stock-close').disabled = true;
+  const { id, slot } = editingStock;
+  put('stock-message', 'Salvando…');
+  try {
+    await post('/api/stock', { slotId: id + 1, grams, color: slot?.color, material: slot?.material });
+    await refreshWorkspace();
+    stockDialog.close();
+    put('stock-status', `Estoque do canal ${id + 1} atualizado.`);
+  } catch (error) {
+    put('stock-message', error.message);
+  } finally {
+    savingStock = false;
+    el('stock-save').disabled = !validSlot(slot);
+    el('stock-clear').disabled = el('stock-close').disabled = false;
+  }
+}
+
+stockDialog.addEventListener('cancel', event => { if (savingStock) event.preventDefault(); });
+el('stock-close').addEventListener('click', () => stockDialog.close());
+el('stock-clear').addEventListener('click', () => saveStock(null));
+el('stock-form').addEventListener('submit', event => {
+  event.preventDefault();
+  saveStock(stockGrams.valueAsNumber);
 });
 
 let canAdjust = false;
@@ -418,98 +530,189 @@ el('adjust-form').addEventListener('submit', async event => {
 });
 
 const printDialog = el('print-dialog');
-let printFile;
+const printStart = el('print-start');
+const printQueue = el('print-queue');
+let printContext;
 let sendingPrint = false;
 
-async function preparePrint(file) {
+function selectedMappings() {
+  return Array.from(el('print-mappings').querySelectorAll('input:checked'), input => ({
+    toolId: Number(input.dataset.toolId), slotId: Number(input.value), slotColor: input.dataset.slotColor,
+  }));
+}
+
+function compatible(tool, slot) {
+  return validSlot(slot) && slot.material.toUpperCase() === tool.material.toUpperCase();
+}
+
+function updatePrintPreflight() {
+  if (!printContext) return;
+  const { file, printer, queueId } = printContext;
+  const mappings = selectedMappings();
+  const slots = printer?.slots ?? [];
+  const ready = readyStates.has(printer?.state) && !printer.error;
+  const checks = [
+    [ready ? 'ok' : 'waiting', !printer ? 'Aguardando leitura da AD5X.' : ready ? 'Impressora pronta. Confira se a mesa está livre.' :
+      printer.error ? 'Resolva o erro na AD5X antes de iniciar.' : 'A impressora precisa ficar pronta para iniciar.'],
+  ];
+  const counts = new Map();
+  for (const tool of file.tools) {
+    const material = tool.material.toUpperCase();
+    counts.set(material, (counts.get(material) ?? 0) + 1);
+  }
+  const shortages = [...counts].filter(([material, count]) =>
+    slots.filter(slot => compatible({ material }, slot)).length < count);
+  const repeated = new Set(mappings.map(mapping => mapping.slotId)).size !== mappings.length;
+  const changed = mappings.some(mapping => {
+    const slot = slots.find(item => item.id + 1 === mapping.slotId);
+    return !compatible(file.tools.find(tool => tool.id === mapping.toolId), slot) || slot.color !== mapping.slotColor;
+  });
+  const complete = mappings.length === file.tools.length;
+  const hasChannels = Boolean(printer) && !shortages.length && complete && !changed && !repeated;
+  checks.push(hasChannels ? ['ok', 'Canais IFS selecionados e compatíveis.'] :
+    changed ? ['issue', 'Um canal selecionado mudou. Reabra o preparo para carregar os canais atuais.'] :
+    repeated ? ['issue', 'Selecione um canal diferente para cada filamento.'] :
+    printer && shortages.length ? ['issue', `Faltam canais IFS carregados para ${shortages.map(([material]) => material).join(', ')}.`] :
+    ['waiting', `${mappings.length} de ${file.tools.length} canais selecionados.`]);
+
+  if (hasChannels) {
+    const lowStock = [];
+    const unknown = [];
+    for (const mapping of mappings) {
+      const tool = file.tools.find(item => item.id === mapping.toolId);
+      const slot = slots.find(item => item.id + 1 === mapping.slotId);
+      const saved = spoolFor(slot);
+      const weight = tool.weight ?? (file.tools.length === 1 && file.weight > 0 ? file.weight : null);
+      if (!saved || !Number.isFinite(weight)) unknown.push(`canal ${mapping.slotId}`);
+      else if (saved.grams < weight) lowStock.push(`canal ${mapping.slotId} (${gramsText(saved.grams)} restantes, ${gramsText(weight)} estimados)`);
+    }
+    if (lowStock.length) checks.push(['issue', `Estoque estimado abaixo do necessário em ${lowStock.join(', ')}.`]);
+    if (unknown.length) checks.push(['waiting', `Comparação de estoque indisponível para ${unknown.join(', ')}.`]);
+    if (!lowStock.length && !unknown.length) checks.push(['ok', 'Estoque cadastrado cobre o consumo estimado.']);
+  }
+
+  const checklist = el('print-checks');
+  const signature = JSON.stringify(checks);
+  if (signature !== checklist.dataset.checks) {
+    checklist.dataset.checks = signature;
+    checklist.replaceChildren(...checks.map(([status, description]) => {
+      const item = document.createElement('li');
+      item.dataset.status = status;
+      item.textContent = description;
+      return item;
+    }));
+  }
+  printStart.disabled = sendingPrint || printContext.sent || !ready || !hasChannels;
+  printQueue.hidden = Boolean(queueId);
+  printQueue.disabled = sendingPrint || printContext.sent || panel.queue.some(item => item.fileName === file.name);
+}
+
+function renderMappingOptions(file, printer) {
+  const groups = file.tools.map(tool => {
+    const group = document.createElement('fieldset');
+    group.className = 'mapping-row';
+    const caption = document.createElement('legend');
+    caption.className = 'mapping-source';
+    const estimate = Number.isFinite(tool.weight) ? ` · ${gramsText(tool.weight)} estimados` : '';
+    caption.append(colorSwatch(tool.color), `Filamento ${tool.id + 1} · ${tool.material} (${tool.color})${estimate}`);
+    const options = document.createElement('div');
+    options.className = 'channel-options';
+    for (const slot of printer.slots.filter(slot => compatible(tool, slot))) {
+      const label = document.createElement('label');
+      label.className = 'channel-option';
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = `tool-${tool.id}`;
+      input.dataset.toolId = tool.id;
+      input.dataset.slotColor = slot.color;
+      input.value = slot.id + 1;
+      input.required = true;
+      const description = document.createElement('span');
+      const color = document.createElement('small');
+      color.textContent = slot.color.toUpperCase();
+      description.append(`Canal ${slot.id + 1}`, color);
+      label.append(input, colorSwatch(slot.color), description);
+      options.append(label);
+    }
+    group.append(caption);
+    if (options.childElementCount) group.append(options);
+    else {
+      const unavailable = document.createElement('p');
+      unavailable.textContent = 'Nenhum canal carregado com esse material.';
+      group.append(unavailable);
+    }
+    return group;
+  });
+  el('print-mappings').replaceChildren(...groups);
+}
+
+async function preparePrint(file, queueId) {
   if (printDialog.open) return;
-  printFile = file;
+  const context = { file, queueId, printer: undefined, sent: false };
+  printContext = context;
   put('print-file', file.name);
-  put('print-message', 'Consultando canais IFS…');
-  el('print-code').value = '';
+  put('print-message', '');
   el('print-leveling').checked = true;
   el('print-flow').checked = false;
   el('print-mappings').replaceChildren();
-  el('print-start').disabled = true;
+  updatePrintPreflight();
   printDialog.showModal();
+  refreshWorkspace();
   try {
     const printer = await read('/api/status');
-    if (printFile !== file) return;
-    if (!['ready', 'idle', 'completed'].includes(printer.state) || printer.error) {
-      put('print-message', 'Aguarde a impressora ficar pronta para iniciar.');
-      return;
-    }
-    const available = file.tools.map(tool => printer.slots.filter(slot =>
-      slot.loaded && slot.material.toUpperCase() === tool.material.toUpperCase() && /^#[\da-f]{6}$/i.test(slot.color)));
-    for (const [index, tool] of file.tools.entries()) {
-      const label = document.createElement('label');
-      label.className = 'print-field mapping-row';
-      const caption = document.createElement('span');
-      caption.className = 'mapping-source';
-      const swatch = document.createElement('span');
-      swatch.className = 'swatch';
-      swatch.style.backgroundColor = tool.color;
-      caption.append(swatch, `Filamento ${tool.id + 1} · ${tool.material} (${tool.color})`);
-      const select = document.createElement('select');
-      select.required = true;
-      select.dataset.toolId = tool.id;
-      select.append(new Option('Selecione um canal', ''));
-      for (const slot of available[index]) {
-        select.append(new Option(`Canal ${slot.id + 1} · ${slot.material} (${slot.color})`, slot.id + 1));
-      }
-      const selected = document.createElement('span');
-      selected.className = 'mapping-channel';
-      selected.hidden = true;
-      select.addEventListener('change', () => {
-        const slot = available[index].find(item => item.id + 1 === Number(select.value));
-        selected.hidden = !slot;
-        if (!slot) return;
-        const channelSwatch = document.createElement('span');
-        channelSwatch.className = 'swatch';
-        channelSwatch.style.backgroundColor = slot.color;
-        selected.replaceChildren(channelSwatch, `Cor carregada no canal ${slot.id + 1}`);
-      });
-      label.append(caption, select, selected);
-      el('print-mappings').append(label);
-    }
-    const shortage = available.some(slots => slots.length === 0);
-    put('print-message', shortage ? 'Há filamentos sem um canal IFS carregado e compatível.' : 'Confira se a mesa está livre antes de iniciar.');
-    el('print-start').disabled = shortage;
+    if (printContext !== context) return;
+    context.printer = printer;
+    renderMappingOptions(file, printer);
+    updatePrintPreflight();
   } catch (error) {
-    if (printFile === file) put('print-message', error.message);
+    if (printContext === context) put('print-message', error.message);
   }
 }
 
+el('print-mappings').addEventListener('change', () => {
+  put('print-message', '');
+  updatePrintPreflight();
+});
 el('print-cancel').addEventListener('click', () => printDialog.close());
-printDialog.addEventListener('close', () => { printFile = undefined; el('print-code').value = ''; });
+printDialog.addEventListener('close', () => { printContext = undefined; });
 printDialog.addEventListener('cancel', event => { if (sendingPrint) event.preventDefault(); });
+printQueue.addEventListener('click', async () => {
+  if (!printContext || printQueue.disabled) return;
+  sendingPrint = el('print-cancel').disabled = true;
+  updatePrintPreflight();
+  try {
+    const { file } = printContext;
+    const { queue } = await post('/api/queue', { action: 'add', fileName: file.name });
+    printContext.queueId = queue.find(item => item.fileName === file.name)?.id;
+    await refreshWorkspace();
+    put('print-message', 'Arquivo adicionado à fila de impressão.');
+  } catch (error) {
+    put('print-message', error.message);
+  } finally {
+    sendingPrint = el('print-cancel').disabled = false;
+    updatePrintPreflight();
+  }
+});
 el('print-form').addEventListener('submit', async event => {
   event.preventDefault();
-  if (!printFile || sendingPrint) return;
-  const mappings = Array.from(el('print-mappings').querySelectorAll('select'), select => ({
-    toolId: Number(select.dataset.toolId), slotId: Number(select.value),
-  }));
-  if (new Set(mappings.map(mapping => mapping.slotId)).size !== mappings.length) {
-    put('print-message', 'Selecione um canal diferente para cada filamento.');
-    return;
-  }
-  sendingPrint = el('print-start').disabled = el('print-cancel').disabled = true;
-  const code = el('print-code').value;
-  el('print-code').value = '';
+  if (!printContext || printStart.disabled) return;
+  const { file, queueId } = printContext;
+  sendingPrint = el('print-cancel').disabled = true;
+  updatePrintPreflight();
   put('print-message', 'Enviando solicitação à impressora…');
   try {
-    await read('/api/print', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(18000),
-      body: JSON.stringify({ fileName: printFile.name, code, mappings,
-        leveling: el('print-leveling').checked, flow: el('print-flow').checked }),
-    });
-    put('print-message', 'A AD5X aceitou o trabalho. Acompanhe o início na página ou na tela da impressora.');
+    const result = await post('/api/print', {
+      fileName: file.name, queueId, mappings: selectedMappings(),
+      leveling: el('print-leveling').checked, flow: el('print-flow').checked,
+    }, 18000);
+    printContext.sent = true;
+    put('print-message', result.warning ?? 'A AD5X aceitou o trabalho. Acompanhe o início no painel ou na tela da impressora.');
     refresh(true);
   } catch (error) {
     put('print-message', error.name === 'Error' ? error.message : 'Início sem confirmação. Confira a tela da impressora antes de tentar novamente.');
-    el('print-start').disabled = false;
   } finally {
     sendingPrint = el('print-cancel').disabled = false;
+    updatePrintPreflight();
   }
 });
 
@@ -518,6 +721,11 @@ let busy = false;
 let filesAt = 0;
 let updated;
 let previewFile;
+let panelRequest = 0;
+let queueSignature;
+let historySignature;
+let historyLimit = 10;
+let changingQueue = false;
 const preview = el('job-preview');
 preview.addEventListener('load', () => { preview.hidden = false; });
 preview.addEventListener('error', () => { preview.hidden = true; });
@@ -586,6 +794,118 @@ function renderFiles(files) {
   filterFiles();
 }
 
+function queueButton(label, description, handler) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary-button compact-button';
+  button.textContent = label;
+  button.setAttribute('aria-label', description);
+  button.addEventListener('click', handler);
+  return button;
+}
+
+async function handleQueue(item, action) {
+  if (changingQueue) return;
+  changingQueue = true;
+  try {
+    if (action === 'prepare') {
+      put('queue-message', 'Consultando o arquivo na AD5X…');
+      const files = await read('/api/files');
+      const file = files.find(file => file.name === item.fileName && file.tools.length);
+      if (!file) throw new Error('O arquivo não está mais disponível na AD5X. Envie-o novamente pelo Orca ou retire-o da fila.');
+      put('queue-message', '');
+      preparePrint(file, item.id);
+    } else {
+      await post('/api/queue', { id: item.id, action });
+      await refreshWorkspace();
+    }
+  } catch (error) {
+    put('queue-message', error.message);
+  } finally {
+    changingQueue = false;
+  }
+}
+
+function renderQueue() {
+  const signature = JSON.stringify(panel.queue);
+  if (signature === queueSignature) return;
+  queueSignature = signature;
+  put('queue-message', panel.queue.length ? '' : 'Fila vazia.');
+  el('queue-items').replaceChildren(...panel.queue.map((item, index) => {
+    const row = document.createElement('li');
+    const title = document.createElement('strong');
+    const added = document.createElement('small');
+    const actions = document.createElement('div');
+    title.textContent = item.fileName;
+    added.textContent = `Adicionado em ${dateText(item.addedAt)}`;
+    actions.className = 'work-actions';
+    actions.append(queueButton('Preparar', `Preparar ${item.fileName}`, () => handleQueue(item, 'prepare')));
+    if (index > 0) actions.append(queueButton('Subir', `Subir ${item.fileName} na fila`, () => handleQueue(item, 'up')));
+    if (index < panel.queue.length - 1) actions.append(queueButton('Descer', `Descer ${item.fileName} na fila`, () => handleQueue(item, 'down')));
+    actions.append(queueButton('Retirar', `Retirar ${item.fileName} da fila`, () => handleQueue(item, 'remove')));
+    row.append(title, added, actions);
+    return row;
+  }));
+}
+
+function renderHistory() {
+  const list = el('history-items');
+  const jobs = panel.history.slice(0, historyLimit);
+  const signature = JSON.stringify(jobs);
+  el('history-more').hidden = jobs.length === panel.history.length;
+  if (signature === historySignature) return;
+  historySignature = signature;
+  const opened = new Set(Array.from(list.querySelectorAll('details[open]'), item => item.dataset.id));
+  put('history-message', jobs.length ? '' : 'As impressões acompanhadas pelo servidor aparecerão aqui.');
+  list.replaceChildren(...jobs.map(job => {
+    const row = document.createElement('li');
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    const name = document.createElement('strong');
+    const result = document.createElement('small');
+    name.textContent = job.file;
+    result.textContent = [stateLabel(job.state), dateText(job.endedAt ?? job.updatedAt),
+      Number.isFinite(job.progress) ? `${job.progress}%` : '', Number.isFinite(job.elapsed) ? time(job.elapsed) : ''].filter(Boolean).join(' · ');
+    summary.append(name, result);
+    details.dataset.id = job.id;
+    details.open = opened.has(job.id);
+    const events = document.createElement('ol');
+    events.className = 'job-events';
+    for (const event of job.events) {
+      const entry = document.createElement('li');
+      const when = document.createElement('time');
+      when.dateTime = new Date(event.at).toISOString();
+      when.textContent = dateText(event.at);
+      entry.append(when, `${stateLabel(event.state)}${event.error ? ` · Código ${event.error}` : ''}`);
+      events.append(entry);
+    }
+    details.append(summary, events);
+    row.append(details);
+    return row;
+  }));
+}
+
+el('history-more').addEventListener('click', () => { historyLimit += 10; renderHistory(); });
+
+async function refreshWorkspace(retryThumbnail = false) {
+  const request = ++panelRequest;
+  try {
+    const next = await read('/api/panel');
+    if (request !== panelRequest) return;
+    panel = next;
+    renderQueue();
+    renderHistory();
+    renderLastJob(retryThumbnail);
+    renderSlots();
+    updatePrintPreflight();
+  } catch {
+    if (request !== panelRequest) return;
+    queueSignature = historySignature = undefined;
+    put('queue-message', 'Não foi possível consultar a fila salva no servidor.');
+    put('history-message', 'Não foi possível consultar o histórico salvo no servidor.');
+  }
+}
+
 async function refresh(manual = false) {
   if (busy) return;
   busy = true;
@@ -596,10 +916,14 @@ async function refresh(manual = false) {
     const at = Date.now();
     const stateLabel = renderJobState(data);
     render(data);
-    renderStop(data);
+    renderJobControls(data);
     renderAdjustments(data);
     renderFinish(data, at);
-    renderLastJob(data, at, manual || el('connection').hasAttribute('data-error'));
+    if (printContext) {
+      if (!printContext.printer) renderMappingOptions(printContext.file, data);
+      printContext.printer = data;
+      updatePrintPreflight();
+    }
     renderTemperatures(data, at);
     refreshPreview(data.file, manual);
     updated = new Date().toLocaleTimeString('pt-BR');
@@ -617,10 +941,13 @@ async function refresh(manual = false) {
   } catch (error) {
     renderJobState();
     renderIfs();
-    renderStop();
+    renderJobControls();
     renderAdjustments();
     renderFinish();
-    renderLastJob();
+    if (printContext) {
+      printContext.printer = undefined;
+      updatePrintPreflight();
+    }
     renderTemperatures();
     refreshPreview('');
     el('connection').setAttribute('data-error', '');
@@ -628,13 +955,14 @@ async function refresh(manual = false) {
     put('connection', updated ? `${message} Última leitura às ${updated}.` : message);
     if (!filesAt) put('files-message', 'Aguardando conexão com a impressora.');
   } finally {
+    refreshWorkspace(manual);
     busy = false;
     el('refresh').disabled = false;
     timer = setTimeout(refresh, 5000);
   }
 }
 
-renderSlots([]);
+renderSlots();
 renderLastJob();
 el('refresh').addEventListener('click', () => refresh(true));
 refresh();

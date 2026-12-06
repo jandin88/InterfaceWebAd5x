@@ -22,6 +22,8 @@
         <a href="#monitor">Monitor</a>
         <a href="#filament-panel">Filamentos</a>
         <a href="#file-panel">Arquivos</a>
+        <a href="#queue-panel">Fila</a>
+        <a href="#history-panel">Histórico</a>
       </nav>
       <p id="connection" role="status">Conectando à impressora…</p>
     </div>
@@ -32,7 +34,10 @@
             <h2 id="job">Impressão atual</h2>
             <p id="job-state">Aguardando leitura da impressora…</p>
           </div>
-          <button id="job-stop" class="secondary-button stop-button" type="button" hidden>Parar impressão</button>
+          <div class="header-actions">
+            <button id="job-toggle" class="secondary-button" type="button" hidden>Pausar impressão</button>
+            <button id="job-stop" class="secondary-button stop-button" type="button" hidden>Parar impressão</button>
+          </div>
         </div>
         <div class="job-content">
           <div class="job-details">
@@ -88,6 +93,7 @@
         <h2 id="filaments">Filamentos IFS</h2>
         <ol id="slots" class="slots"></ol>
         <p id="ifs-message" role="status"></p>
+        <p id="stock-status" role="status"></p>
       </section>
       <section id="last-job-panel" aria-labelledby="last-job-heading">
         <h2 id="last-job-heading">Última impressão</h2>
@@ -95,7 +101,7 @@
           <img id="last-job-thumbnail" alt="Prévia da última impressão" hidden>
           <div class="last-job-details">
             <strong id="last-job-file"></strong>
-            <p id="last-job-state">Nenhuma impressão registrada neste navegador.</p>
+            <p id="last-job-state">Nenhuma impressão registrada.</p>
             <p id="last-job-reading" class="job-reading"></p>
           </div>
         </div>
@@ -109,6 +115,20 @@
       <p id="files-message" role="status">Carregando…</p>
       <ul id="files"></ul>
     </section>
+    <div class="overview overview-secondary">
+      <section id="queue-panel" aria-labelledby="queue-heading">
+        <h2 id="queue-heading">Fila de impressão</h2>
+        <p class="panel-note">Adicione arquivos da impressora e prepare cada impressão quando a mesa estiver livre.</p>
+        <p id="queue-message" role="status"></p>
+        <ol id="queue-items" class="work-list"></ol>
+      </section>
+      <section id="history-panel" aria-labelledby="history-heading">
+        <h2 id="history-heading">Histórico de impressões</h2>
+        <p id="history-message" role="status"></p>
+        <ol id="history-items" class="work-list"></ol>
+        <button id="history-more" class="secondary-button" type="button" hidden>Mostrar mais</button>
+      </section>
+    </div>
     <dialog id="diagnostics-dialog" aria-labelledby="diagnostics-heading">
       <h2 id="diagnostics-heading">Diagnóstico da conexão</h2>
       <p id="diagnostics-message" role="status"></p>
@@ -152,6 +172,8 @@
           <label><input id="appearance-show-filament-panel" type="checkbox" checked> Filamentos IFS</label>
           <label><input id="appearance-show-last-job-panel" type="checkbox" checked> Última impressão</label>
           <label><input id="appearance-show-file-panel" type="checkbox" checked> Arquivos da impressora</label>
+          <label><input id="appearance-show-queue-panel" type="checkbox" checked> Fila de impressão</label>
+          <label><input id="appearance-show-history-panel" type="checkbox" checked> Histórico de impressões</label>
         </fieldset>
         <div class="print-actions">
           <button id="appearance-reset" class="secondary-button" type="button">Restaurar padrão</button>
@@ -159,20 +181,37 @@
         </div>
       </form>
     </dialog>
+    <dialog id="stock-dialog" aria-labelledby="stock-heading">
+      <form id="stock-form">
+        <h2 id="stock-heading">Estoque de filamento</h2>
+        <p id="stock-slot"></p>
+        <label class="print-field">Filamento restante (g)
+          <input id="stock-grams" type="number" min="0" max="30000" step="0.1" required>
+        </label>
+        <p class="panel-note">Informe o peso líquido da bobina. Atualize o valor após consumir filamento ou trocar o carretel.</p>
+        <p id="stock-message" role="status"></p>
+        <div class="print-actions">
+          <button id="stock-close" class="secondary-button" type="button">Voltar</button>
+          <button id="stock-clear" class="secondary-button" type="button">Limpar estimativa</button>
+          <button id="stock-save" type="submit">Salvar peso</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="print-dialog" aria-labelledby="print-heading">
       <form id="print-form">
         <h2 id="print-heading">Preparar impressão</h2>
         <p id="print-file"></p>
+        <ul id="print-checks" class="print-checks" aria-label="Verificação antes de imprimir" aria-live="polite"></ul>
         <div id="print-mappings"></div>
         <fieldset class="print-options">
           <legend>Preparação</legend>
           <label><input id="print-leveling" type="checkbox" checked> Nivelamento automático</label>
           <label><input id="print-flow" type="checkbox"> Calibração de fluxo</label>
         </fieldset>
-        <label class="print-field">Código LAN <input id="print-code" type="password" required autocomplete="off"></label>
         <p id="print-message" role="status"></p>
         <div class="print-actions">
-          <button id="print-cancel" type="button">Voltar</button>
+          <button id="print-cancel" class="secondary-button" type="button">Voltar</button>
+          <button id="print-queue" class="secondary-button" type="button">Adicionar à fila</button>
           <button id="print-start" type="submit">Iniciar impressão</button>
         </div>
       </form>

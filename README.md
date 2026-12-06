@@ -13,7 +13,7 @@ AD5X_SERIAL=NUMERO_DE_SERIE
 AD5X_CHECK_CODE=CODIGO_LAN
 ```
 
-O `AD5X_HOST` aponta para a **impressora**. Quem executa o painel, seja o PC ou o Debian, precisa alcançar esse endereço pela porta TCP `8898`. O `.env` fica fora do Git e da imagem Docker. O painel pede o código LAN para iniciar uma impressão.
+O `AD5X_HOST` aponta para a **impressora**. Quem executa o painel, seja o PC ou o Debian, precisa alcançar esse endereço pela porta TCP `8898`. O `.env` fica fora do Git e da imagem Docker. O servidor usa o código LAN para autenticar os comandos na AD5X.
 
 ## Rodar localmente com Node.js
 
@@ -118,13 +118,13 @@ Preencha no arquivo as três chaves da seção de configuração (`AD5X_HOST`, `
 
 ```bash
 sudo docker pull conta/ad5x-dashboard:1.4
-sudo docker run -d --name ad5x-dashboard --restart unless-stopped --env-file ./ad5x-dashboard.env -p 8080:8080 conta/ad5x-dashboard:1.4
+sudo docker run -d --name ad5x-dashboard --restart unless-stopped --env-file ./ad5x-dashboard.env -v ad5x-dashboard-data:/app/data -p 8080:8080 conta/ad5x-dashboard:1.4
 sudo docker ps --filter name=ad5x-dashboard
 ```
 
 Abra `http://IP_DO_DEBIAN:8080` no navegador. O IP no navegador é o do Debian. O IP no `AD5X_HOST` é o da AD5X. Se precisar mudar a porta externa no `docker run`, ajuste o primeiro número de `-p`, por exemplo `-p 8081:8080`.
 
-O painel é acessível sem login e quem o acessa pode ajustar ou cancelar uma impressão. Mantenha-o em uma rede de confiança. Para publicar a porta somente no próprio host com `docker run`, use `-p 127.0.0.1:8080:8080`.
+O painel é acessível sem login e quem o acessa pode iniciar, ajustar ou cancelar uma impressão. Mantenha-o em uma rede de confiança. Para publicar a porta somente no próprio host com `docker run`, use `-p 127.0.0.1:8080:8080`.
 
 ### Atualizar manualmente uma instalação existente
 
@@ -133,7 +133,7 @@ Baixe a nova imagem antes de substituir o contêiner. Execute na pasta que cont�
 ```bash
 sudo docker pull conta/ad5x-dashboard:1.5
 sudo docker rm -f ad5x-dashboard
-sudo docker run -d --name ad5x-dashboard --restart unless-stopped --env-file ./ad5x-dashboard.env -p 8080:8080 conta/ad5x-dashboard:1.5
+sudo docker run -d --name ad5x-dashboard --restart unless-stopped --env-file ./ad5x-dashboard.env -v ad5x-dashboard-data:/app/data -p 8080:8080 conta/ad5x-dashboard:1.5
 ```
 
 Se mudar valores em `ad5x-dashboard.env`, recrie o contêiner com a mesma tag que já usa. Para conferir a tag do contêiner atual:
@@ -156,7 +156,17 @@ Se receber `503`, confira se as três chaves da impressora estão preenchidas. S
 
 1. Fatie com o perfil da AD5X e escolha **Enviar / Upload** no Orca.
 2. No painel, clique em **Atualizar agora** e abra **Selecionar canais** no arquivo enviado. O botão depende dos dados de filamento retornados pela impressora.
-3. Selecione um canal IFS carregado e compatível para cada filamento. Confira a mesa, informe o código LAN e clique em **Iniciar impressão**.
+3. Selecione um canal IFS carregado e compatível para cada filamento. Confira a mesa e clique em **Iniciar impressão**.
+
+## Fila, acompanhamento e estoque
+
+- **Fila de impressão.** Em **Selecionar canais**, use **Adicionar à fila** para guardar o arquivo e preparar a impressão depois. A fila permite subir, descer e retirar itens. O painel só envia o arquivo após você selecionar os canais e clicar em **Iniciar impressão**. Ao retirar um item da fila, o arquivo segue na impressora.
+- **Verificação antes de imprimir.** O painel verifica o estado da AD5X, os materiais, as cores dos canais escolhidos e a quantidade de canais disponíveis. Se os pesos estiverem cadastrados, compara o saldo estimado com o consumo informado no arquivo. O aviso de estoque ajuda a conferir a bobina antes de iniciar.
+- **Pausar e retomar.** Os botões aparecem conforme o estado do trabalho. Após enviar um comando, a confirmação do estado chega na próxima leitura da AD5X.
+- **Histórico.** O servidor consulta a AD5X mesmo com a página fechada. O painel mantém até 100 trabalhos finalizados, além do trabalho atual, com progresso e linha do tempo. Se a impressora voltar a ficar pronta entre duas leituras e o fim não for observado, o painel registra **Conclusão não confirmada**.
+- **Estoque por carretel.** Em **Filamentos IFS**, informe o peso líquido restante de cada canal em gramas. O valor é manual. Atualize-o depois de consumir filamento ou trocar a bobina. O painel associa a estimativa à combinação de material e cor do canal.
+
+No Node.js, os dados ficam em `data/` na pasta de execução. Use `PANEL_DATA_DIR` para escolher outro diretório. No Docker, preserve o volume montado em `/app/data` ao recriar o contêiner. O Docker Compose e o script `deploy.sh` já montam um volume.
 
 ## Referência da comunicação com a AD5X
 
@@ -166,6 +176,6 @@ Se receber `503`, confira se as três chaves da impressora estão preenchidas. S
 | `POST /gcodeList` | Arquivos recentes e dados de filamento |
 | `GET /getThum` e `POST /gcodeThumb` | Prévia do trabalho e miniaturas de arquivos |
 | `POST /printGcode` | Início de um arquivo salvo na impressora |
-| `POST /control` | Ajustes e cancelamento |
+| `POST /control` | Ajustes, pausa, retomada e cancelamento |
 
 Os detalhes da API LAN vêm da documentação comunitária. [API HTTP](https://github.com/Parallel-7/flashforge-api-docs/wiki/HTTP-REST-API) · [AD5X e IFS](https://github.com/Parallel-7/flashforge-api-docs/wiki/AD5X)
