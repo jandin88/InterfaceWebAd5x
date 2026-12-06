@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Flashforge AD5X</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header class="dashboard-header">
+      <div><h1>Flashforge AD5X</h1><p id="device">Monitor da impressora</p></div>
+      <div class="header-actions">
+        <button id="appearance-open" class="secondary-button" type="button">Personalizar</button>
+        <button id="refresh" type="button">Atualizar agora</button>
+      </div>
+    </header>
+    <div class="dashboard-toolbar">
+      <nav aria-label="Seções do painel">
+        <a href="#monitor">Monitor</a>
+        <a href="#filament-panel">Filamentos</a>
+        <a href="#file-panel">Arquivos</a>
+      </nav>
+      <p id="connection" role="status">Conectando à impressora…</p>
+    </div>
+    <div class="overview" id="monitor">
+      <section aria-labelledby="job">
+        <div class="job-heading">
+          <div>
+            <h2 id="job">Impressão atual</h2>
+            <p id="job-state">Aguardando leitura da impressora…</p>
+          </div>
+          <button id="job-stop" class="secondary-button stop-button" type="button" hidden>Parar impressão</button>
+        </div>
+        <div class="job-content">
+          <div class="job-details">
+            <div class="job-line"><strong id="filename">—</strong><strong id="percent">—</strong></div>
+            <progress id="progress" value="0" max="100" aria-label="Progresso da impressão"></progress>
+            <dl><div><dt>Decorrido</dt><dd id="elapsed">—</dd></div><div><dt>Restante</dt><dd id="remaining">—</dd></div><div><dt>Camada</dt><dd id="layers">—</dd></div></dl>
+            <p class="finish" id="finish" hidden></p>
+          </div>
+          <img id="job-preview" alt="Prévia do modelo da impressão" hidden>
+        </div>
+        <p id="job-stop-message" role="status"></p>
+        <details class="print-adjustments">
+          <summary>Ajustes durante a impressão</summary>
+          <form id="adjust-form">
+            <fieldset id="adjust-fields" disabled>
+              <label class="print-field">Ajuste
+                <select id="adjust-setting">
+                  <option value="speed" data-current="speed" data-min="50" data-max="500" data-unit="%">Velocidade</option>
+                  <option value="nozzle" data-current="nozzleTarget" data-measured="nozzle" data-min="0" data-max="265" data-unit="°C">Temperatura do bico</option>
+                  <option value="bed" data-current="bedTarget" data-measured="bed" data-min="0" data-max="100" data-unit="°C">Temperatura da mesa</option>
+                  <option value="fan" data-current="fan" data-min="0" data-max="100" data-unit="%">Ventoinha da peça</option>
+                </select>
+              </label>
+              <div class="adjust-values">
+                <div class="adjust-reading">
+                  <span id="adjust-current-label">Valor atual</span>
+                  <strong id="adjust-current">—</strong>
+                  <small id="adjust-configured" hidden></small>
+                </div>
+                <label class="adjust-next"><span id="adjust-value-label">Novo valor (%)</span><input id="adjust-value" type="number" min="50" max="500" step="1" required></label>
+              </div>
+              <button type="submit">Aplicar ajuste</button>
+            </fieldset>
+          </form>
+          <p id="adjust-message" role="status">Disponível durante a impressão.</p>
+        </details>
+      </section>
+      <section id="temperature-panel" aria-labelledby="temperature">
+        <h2 id="temperature">Temperaturas</h2>
+        <div class="thermal-readings">
+          <div class="thermal"><span>Bico</span><strong id="nozzle">—</strong><small id="nozzleTarget"></small></div>
+          <div class="thermal"><span>Mesa</span><strong id="bed">—</strong><small id="bedTarget"></small></div>
+        </div>
+        <div class="thermal-history">
+          <p id="temperature-chart-message">Aguardando leituras da impressora…</p>
+          <canvas id="temperature-chart" width="640" height="230" role="img" aria-label="Histórico de temperatura do bico e da mesa nos últimos 10 minutos" hidden></canvas>
+          <p id="temperature-legend" class="chart-legend" hidden><span>Bico</span><span>Mesa</span><small id="temperature-window">Últimos 10 min</small></p>
+        </div>
+      </section>
+    </div>
+    <div class="overview overview-secondary">
+      <section id="filament-panel" aria-labelledby="filaments"><h2 id="filaments">Filamentos IFS</h2><ol id="slots" class="slots"></ol></section>
+      <section id="last-job-panel" aria-labelledby="last-job-heading">
+        <h2 id="last-job-heading">Última impressão</h2>
+        <div class="last-job-content">
+          <img id="last-job-thumbnail" alt="Prévia da última impressão" hidden>
+          <div class="last-job-details">
+            <strong id="last-job-file"></strong>
+            <p id="last-job-state">Nenhuma impressão registrada neste navegador.</p>
+            <p id="last-job-reading" class="job-reading"></p>
+          </div>
+        </div>
+      </section>
+    </div>
+    <section id="file-panel" aria-labelledby="recent">
+      <div class="section-heading">
+        <h2 id="recent">Arquivos da impressora</h2>
+        <input id="file-search" type="search" placeholder="Buscar arquivo" aria-label="Buscar arquivo pelo nome">
+      </div>
+      <p id="files-message" role="status">Carregando…</p>
+      <ul id="files"></ul>
+    </section>
+    <dialog id="appearance-dialog" aria-labelledby="appearance-heading">
+      <form method="dialog" id="appearance-form">
+        <h2 id="appearance-heading">Personalizar painel</h2>
+        <div class="appearance-grid">
+          <label class="print-field">Tema
+            <select id="appearance-theme"><option value="dark">Escuro</option><option value="light">Claro</option><option value="system">Do sistema</option></select>
+          </label>
+          <label class="print-field">Cor de destaque
+            <select id="appearance-accent"><option value="blue">Azul</option><option value="mint">Verde-menta</option><option value="amber">Âmbar</option><option value="violet">Violeta</option><option value="rose">Rosa</option></select>
+          </label>
+          <label class="print-field">Espaçamento
+            <select id="appearance-density"><option value="comfortable">Confortável</option><option value="compact">Compacto</option></select>
+          </label>
+          <label class="print-field">Exibição dos arquivos
+            <select id="appearance-files"><option value="gallery">Galeria</option><option value="list">Lista</option></select>
+          </label>
+          <label class="print-field">Período do gráfico
+            <select id="appearance-chart"><option value="10">10 minutos</option><option value="5">5 minutos</option><option value="30">30 minutos</option></select>
+          </label>
+        </div>
+        <fieldset class="print-options appearance-panels">
+          <legend>Cartões visíveis</legend>
+          <label><input id="appearance-show-temperature-panel" type="checkbox" checked> Temperaturas</label>
+          <label><input id="appearance-show-filament-panel" type="checkbox" checked> Filamentos IFS</label>
+          <label><input id="appearance-show-last-job-panel" type="checkbox" checked> Última impressão</label>
+          <label><input id="appearance-show-file-panel" type="checkbox" checked> Arquivos da impressora</label>
+        </fieldset>
+        <div class="print-actions">
+          <button id="appearance-reset" class="secondary-button" type="button">Restaurar padrão</button>
+          <button type="submit">Concluir</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="print-dialog" aria-labelledby="print-heading">
+      <form id="print-form">
+        <h2 id="print-heading">Preparar impressão</h2>
+        <p id="print-file"></p>
+        <div id="print-mappings"></div>
+        <fieldset class="print-options">
+          <legend>Preparação</legend>
+          <label><input id="print-leveling" type="checkbox" checked> Nivelamento automático</label>
+          <label><input id="print-flow" type="checkbox"> Calibração de fluxo</label>
+        </fieldset>
+        <label class="print-field">Código LAN <input id="print-code" type="password" required autocomplete="off"></label>
+        <p id="print-message" role="status"></p>
+        <div class="print-actions">
+          <button id="print-cancel" type="button">Voltar</button>
+          <button id="print-start" type="submit">Iniciar impressão</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="stop-dialog" aria-labelledby="stop-heading" aria-describedby="stop-file stop-description">
+      <form method="dialog">
+        <h2 id="stop-heading">Parar impressão?</h2>
+        <p id="stop-file"></p>
+        <p id="stop-description">O trabalho será cancelado e não poderá ser retomado.</p>
+        <div class="print-actions">
+          <button class="secondary-button" value="back" autofocus>Continuar imprimindo</button>
+          <button class="stop-button stop-confirm" value="stop">Cancelar impressão</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

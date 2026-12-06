@@ -1,0 +1,15 @@
+services:
+  ad5x-dashboard:
+    build: .
+    restart: unless-stopped
+    environment:
+      AD5X_HOST: ${AD5X_HOST:-192.168.18.30}
+      AD5X_SERIAL: ${AD5X_SERIAL:-}
+      AD5X_CHECK_CODE: ${AD5X_CHECK_CODE:-}
+    ports:
+      - "${PANEL_BIND:-0.0.0.0}:${PANEL_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
