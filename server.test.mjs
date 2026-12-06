@@ -5,7 +5,7 @@ import test from 'node:test';
 import { dashboard } from './server.mjs';
 
 test('consulta a impressora via POST e expõe somente os dados do painel', async (t) => {
-  let reject = false;
+  let printerCode = 0;
   let preview = Buffer.alloc(54);
   preview.write('BM');
   const printer = createServer(async (req, res) => {
@@ -21,8 +21,8 @@ test('consulta a impressora via POST e expõe somente os dados do painel', async
         ? { code: 0, imageData: preview.toString('base64') } : { code: 3 }));
     }
     const expected = req.method === 'POST' && body === '{"serialNumber":"serial","checkCode":"secret"}';
-    const data = !expected || reject ? { code: 1 } : req.url === '/detail'
-      ? { code: 0, detail: { status: 'printing', printProgress: 0.45, flashRegisterCode: 'private', matlStationInfo: { slotInfos: [{ slotId: 1, hasFilament: true, materialName: 'PLA' }, { slotId: 4, hasFilament: true, materialName: 'PETG' }] } } }
+    const data = !expected || printerCode ? { code: printerCode || 1, message: 'private' } : req.url === '/detail'
+      ? { code: 0, detail: { status: 'printing', printProgress: 0.45, flashRegisterCode: 'private', matlStationInfo: { currentSlot: 4, slotInfos: [{ slotId: 1, hasFilament: true, materialName: 'PLA' }, { slotId: 4, hasFilament: true, materialName: 'PETG' }] } } }
       : { code: 0, gcodeListDetail: [{ gcodeFileName: 'teste.3mf', printingTime: 3600 }] };
     res.end(JSON.stringify(data));
   }).listen(0, '127.0.0.1');
@@ -49,11 +49,27 @@ test('consulta a impressora via POST e expõe somente os dados do painel', async
   assert.equal(status.progress, 45);
   assert.equal(status.slots[0].material, 'PLA');
   assert.deepEqual(status.slots.map(slot => slot.id), [0, 3]);
+  assert.equal(status.activeSlot, 3);
   assert.doesNotMatch(JSON.stringify(status), /private|secret/);
   assert.equal((await (await fetch(`${url}/api/files`)).json())[0].name, 'teste.3mf');
   assert.equal((await fetch(`${url}/api/status`, { method: 'POST' })).status, 405);
-  reject = true;
+  const diagnose = async () => {
+    const response = await fetch(`${url}/api/diagnostics`);
+    assert.equal(response.status, 200);
+    const report = await response.json();
+    assert.doesNotMatch(JSON.stringify(report), /private|secret|127\.0\.0\.1/);
+    return report;
+  };
+  assert.deepEqual((await diagnose()).map(check => check.status), ['ok', 'ok', 'ok']);
+  printerCode = 1;
   assert.equal((await fetch(`${url}/api/status`)).status, 502);
+  const refusedCredentials = await diagnose();
+  assert.deepEqual(refusedCredentials.map(check => check.status), ['ok', 'ok', 'error']);
+  assert.match(refusedCredentials[2].message, /credenciais/i);
+  printerCode = -2;
+  assert.match((await diagnose())[2].message, /modo LAN/i);
+  await new Promise(resolve => printer.close(resolve));
+  assert.deepEqual((await diagnose()).map(check => check.status), ['ok', 'error', 'skipped']);
 });
 
 test('inicia arquivo salvo com os canais IFS validados', async (t) => {

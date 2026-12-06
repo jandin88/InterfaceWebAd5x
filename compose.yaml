@@ -3,7 +3,7 @@ services:
     build: .
     restart: unless-stopped
     environment:
-      AD5X_HOST: ${AD5X_HOST:-192.168.18.30}
+      AD5X_HOST: ${AD5X_HOST:-}
       AD5X_SERIAL: ${AD5X_SERIAL:-}
       AD5X_CHECK_CODE: ${AD5X_CHECK_CODE:-}
     ports:

@@ -37,7 +37,7 @@ function listFiles(data) {
 
 function status(detail) {
   const progress = number(detail.printProgress);
-  const slots = detail.matlStationInfo?.slotInfos;
+  const { slotInfos: slots, currentSlot } = detail.matlStationInfo ?? {};
   return {
     name: string(detail.name), firmware: string(detail.firmwareVersion), state: string(detail.status),
     file: string(detail.printFileName), error: string(detail.errorCode),
@@ -48,6 +48,7 @@ function status(detail) {
     nozzle: number(detail.rightTemp), nozzleTarget: number(detail.rightTargetTemp),
     bed: number(detail.platTemp), bedTarget: number(detail.platTargetTemp),
     speed: number(detail.printSpeedAdjust) ?? number(detail.currentPrintSpeed), fan: number(detail.coolingFanSpeed),
+    activeSlot: Number.isInteger(currentSlot) && currentSlot >= 1 && currentSlot <= 4 ? currentSlot - 1 : null,
     slots: Array.isArray(slots) ? slots.filter(slot => Number.isInteger(slot?.slotId) && slot.slotId >= 1 && slot.slotId <= 4).map(slot => ({
       id: slot.slotId - 1, loaded: typeof slot.hasFilament === 'boolean' ? slot.hasFilament : null,
       material: string(slot.materialName), color: string(slot.materialColor),
@@ -104,7 +105,63 @@ export function dashboard({ origin, serialNumber, checkCode }) {
     return pending.get(path);
   }
 
+  async function diagnose() {
+    const skipped = { status: 'skipped', message: 'Não testada.' };
+    const target = URL.parse(origin ?? '');
+    let configurationError;
+    if (!origin) {
+      configurationError = 'Preencha AD5X_HOST com o IP da impressora.';
+    } else if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password
+      || target.pathname !== '/' || target.search || target.hash) {
+      configurationError = 'O endereço da impressora está em formato inválido. Confira AD5X_HOST.';
+    } else if (!serialNumber || !checkCode) {
+      configurationError = 'Preencha AD5X_SERIAL e AD5X_CHECK_CODE no .env.';
+    }
+    const checks = [
+      { name: 'Configuração', status: configurationError ? 'error' : 'ok', message: configurationError ?? 'Endereço e credenciais preenchidos.' },
+      { name: 'Rede local', ...skipped },
+      { name: 'Resposta da AD5X', ...skipped },
+    ];
+    if (configurationError) return checks;
+    const [, network, printer] = checks;
+
+    let response;
+    try {
+      response = await printerRequest('/detail', {});
+      Object.assign(network, { status: 'ok', message: `O servidor recebeu uma resposta HTTP na porta ${target.port || (target.protocol === 'https:' ? '443' : '80')}.` });
+    } catch (error) {
+      const code = error.cause?.code;
+      const reason = error.name === 'TimeoutError' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT'
+        ? 'A conexão excedeu o tempo limite.'
+        : code === 'ECONNREFUSED' ? 'A impressora recusou a conexão.'
+        : code === 'ENOTFOUND' || code === 'EAI_AGAIN' ? 'O endereço configurado não foi encontrado na rede.'
+        : 'O servidor não conseguiu acessar a impressora.';
+      Object.assign(network, { status: 'error', message: `${reason} Confira o IP atual e o modo LAN na AD5X.` });
+      return checks;
+    }
+
+    printer.status = 'error';
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      printer.message = `O endereço retornou HTTP ${response.status} para a consulta de status.`;
+      return checks;
+    }
+    const data = await response.json().catch(() => null);
+    if (data?.code === 0 && typeof data.detail?.status === 'string') {
+      printer.status = 'ok';
+      printer.message = 'A AD5X aceitou as credenciais e enviou o estado da impressora.';
+    } else if (data?.code === 1) {
+      printer.message = 'A AD5X rejeitou as credenciais. Confira o número de série e o código LAN.';
+    } else if (data?.code === -2) {
+      printer.message = 'O modo LAN está desativado na AD5X.';
+    } else {
+      printer.message = 'O endereço respondeu, mas não enviou um estado válido da AD5X.';
+    }
+    return checks;
+  }
+
   async function handleCommand(req, send, command, requireCode) {
+    if (!origin) return send(503, { error: 'Preencha AD5X_HOST com o IP da impressora.' });
     if (!serialNumber || !checkCode) return send(503, { error: 'Configure as credenciais da impressora.' });
     if (!requireCode) {
       const { origin: requestOrigin, host, 'sec-fetch-site': fetchSite } = req.headers;
@@ -254,6 +311,7 @@ export function dashboard({ origin, serialNumber, checkCode }) {
     }
     if (command) return handleCommand(req, send, command, path === '/api/print');
     if (path === '/healthz') return send(200, { ok: true });
+    if (path === '/api/diagnostics') return send(200, await diagnose());
     const asset = assets.get(path);
     if (asset) {
       try {
@@ -268,6 +326,7 @@ export function dashboard({ origin, serialNumber, checkCode }) {
     const readingThumbnail = path === '/api/thumbnail';
     const readingFileThumbnail = path === '/api/file-thumbnail';
     if (!readingStatus && !readingThumbnail && !readingFileThumbnail && path !== '/api/files') return send(404, { error: 'Rota não encontrada.' });
+    if (!origin) return send(503, { error: 'Preencha AD5X_HOST com o IP da impressora.' });
     if (!serialNumber || !checkCode) return send(503, { error: 'Preencha AD5X_SERIAL e AD5X_CHECK_CODE no arquivo .env.' });
     try {
       if (readingFileThumbnail) {
@@ -308,7 +367,8 @@ export function dashboard({ origin, serialNumber, checkCode }) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { AD5X_HOST = '192.168.18.30', AD5X_SERIAL, AD5X_CHECK_CODE } = process.env;
-  dashboard({ origin: `http://${AD5X_HOST}:8898`, serialNumber: AD5X_SERIAL, checkCode: AD5X_CHECK_CODE })
+  const { AD5X_HOST, AD5X_SERIAL, AD5X_CHECK_CODE } = process.env;
+  const host = AD5X_HOST?.trim();
+  dashboard({ origin: host ? `http://${host}:8898` : undefined, serialNumber: AD5X_SERIAL, checkCode: AD5X_CHECK_CODE })
     .listen(8080, '0.0.0.0', () => console.log('Painel AD5X ouvindo na porta 8080.'));
 }

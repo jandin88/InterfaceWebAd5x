@@ -19,9 +19,11 @@ const states = new Map([
 ]);
 const activeStates = new Set(['printing', 'pause', 'paused', 'pausing', 'heating']);
 const lastJobKey = 'ad5x-last-job';
+const chartHistoryKey = 'ad5x-temperature-history';
 const minute = 60 * 1000;
 const chartHistoryLimit = 30 * minute;
-const samples = [];
+const chartSampleLimit = 1800;
+const samples = restoreTemperatureSamples();
 const fileThumbnailUrl = name => `/api/file-thumbnail?${new URLSearchParams({ name })}`;
 const lastJobThumbnail = el('last-job-thumbnail');
 let lastJob;
@@ -31,7 +33,7 @@ lastJobThumbnail.addEventListener('load', () => { lastJobThumbnail.hidden = fals
 lastJobThumbnail.addEventListener('error', () => { lastJobThumbnail.hidden = true; });
 
 const appearanceOptions = {
-  theme: ['dark', 'light', 'system'],
+  theme: ['dark', 'light', 'system', 'oled', 'ocean', 'forest', 'sand'],
   accent: ['blue', 'mint', 'amber', 'violet', 'rose'],
   density: ['comfortable', 'compact'],
   files: ['gallery', 'list'],
@@ -120,11 +122,28 @@ function renderFinish(data, at) {
   }
 }
 
+function restoreTemperatureSamples(at = Date.now()) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(chartHistoryKey));
+    if (Array.isArray(saved)) {
+      return saved.filter(sample => Number.isFinite(sample?.at) && sample.at >= at - chartHistoryLimit && sample.at <= at
+        && (Number.isFinite(sample.nozzle) || Number.isFinite(sample.bed)))
+        .sort((a, b) => a.at - b.at).slice(-chartSampleLimit);
+    }
+  } catch {}
+  return [];
+}
+
 function renderTemperatures(data, at = Date.now()) {
-  if (data) samples.push({ at, nozzle: data.nozzle, bed: data.bed });
-  while (samples.length && samples[0].at < at - chartHistoryLimit) samples.shift();
+  const previousCount = samples.length;
+  const hasReading = Number.isFinite(data?.nozzle) || Number.isFinite(data?.bed);
+  if (hasReading) samples.push({ at, nozzle: data.nozzle, bed: data.bed });
+  while (samples.length && (samples[0].at < at - chartHistoryLimit || samples.length > chartSampleLimit)) samples.shift();
+  if (hasReading || samples.length !== previousCount) {
+    try { sessionStorage.setItem(chartHistoryKey, JSON.stringify(samples)); } catch {}
+  }
   const chartWindow = chartMinutes * minute;
-  const visibleSamples = samples.filter(sample => sample.at >= at - chartWindow);
+  const visibleSamples = samples.filter(sample => sample.at >= at - chartWindow && sample.at <= at);
   const values = visibleSamples.flatMap(sample => [sample.nozzle, sample.bed]).filter(Number.isFinite);
   const chart = el('temperature-chart');
   chart.setAttribute('aria-label', `Histórico de temperatura do bico e da mesa nos últimos ${chartMinutes} minutos`);
@@ -183,12 +202,14 @@ function temperature(value) {
   return value === null ? missing : `${Math.round(value)} °C`;
 }
 
-function renderSlots(slots) {
+function renderSlots(slots, activeSlot) {
   el('slots').replaceChildren(...Array.from({ length: 4 }, (_, id) => {
     const slot = slots.find(item => item.id === id);
     const item = document.createElement('li');
     const label = document.createElement('small');
-    label.textContent = `Canal ${id + 1}`;
+    const active = id === activeSlot;
+    item.toggleAttribute('data-active', active);
+    label.textContent = `Canal ${id + 1}${active ? ' · Em uso' : ''}`;
     item.append(label);
     if (slot?.loaded && /^#[\da-f]{6}$/i.test(slot.color)) {
       item.style.setProperty('--slot-color', slot.color);
@@ -200,6 +221,32 @@ function renderSlots(slots) {
     item.append(slot?.loaded === false ? 'Vazio' : slot?.material || (slot?.loaded ? 'Carregado' : missing));
     return item;
   }));
+}
+
+const ifsErrors = new Map([
+  ['E0108', 'O sensor não detectou a chegada do filamento ao extrusor. Confira o percurso pelo tubo guia.'],
+  ['E0109', 'O IFS detectou que o filamento parou de avançar. Confira se o carretel está enroscado ou se há obstrução.'],
+  ['E0114', 'O seletor do IFS não encontrou a posição inicial. Confira a mensagem na tela da AD5X.'],
+]);
+
+function ifsErrorMessage(code) {
+  const match = /^E010([0-7])$/.exec(code);
+  if (!match) return ifsErrors.get(code);
+  const index = Number(match[1]);
+  const channel = index % 4 + 1;
+  return index < 4
+    ? `Canal ${channel}: o filamento não avançou a tempo. Confira o carretel e o tubo guia.`
+    : `Canal ${channel}: o filamento não recuou a tempo. Confira se há um trecho preso no caminho.`;
+}
+
+function renderIfs(data) {
+  renderSlots(data?.slots ?? [], data?.activeSlot);
+  const code = data?.error?.trim().toUpperCase() ?? '';
+  const explanation = ifsErrorMessage(code);
+  const message = explanation ? `${code} · ${explanation}` : data ? '' : 'Leitura do IFS indisponível.';
+  const notice = el('ifs-message');
+  notice.toggleAttribute('data-error', Boolean(explanation));
+  if (notice.textContent !== message) notice.textContent = message;
 }
 
 function renderJobState(data) {
@@ -222,7 +269,7 @@ function render(data) {
     put(part, temperature(data[part]));
     put(`${part}Target`, data[`${part}Target`] === null ? '' : `Definida em ${temperature(data[`${part}Target`])}`);
   }
-  renderSlots(data.slots);
+  renderIfs(data);
 }
 
 async function read(path, options = {}) {
@@ -231,6 +278,41 @@ async function read(path, options = {}) {
   if (!response.ok) throw new Error(data.error);
   return data;
 }
+
+const diagnosticsDialog = el('diagnostics-dialog');
+const diagnosticsRetry = el('diagnostics-retry');
+
+async function testConnection() {
+  if (diagnosticsRetry.disabled) return;
+  diagnosticsRetry.disabled = true;
+  put('diagnostics-message', 'Consultando a impressora a partir do servidor do painel…');
+  const list = el('diagnostics-checks');
+  list.replaceChildren();
+  try {
+    const checks = await read('/api/diagnostics');
+    list.replaceChildren(...checks.map(check => {
+      const item = document.createElement('li');
+      const label = document.createElement('strong');
+      const details = document.createElement('p');
+      item.dataset.status = check.status;
+      label.textContent = check.name;
+      details.textContent = check.message;
+      item.append(label, details);
+      return item;
+    }));
+    put('diagnostics-message', checks.every(check => check.status === 'ok') ? 'Conexão confirmada.' : 'O teste encontrou um problema. Confira as etapas abaixo.');
+  } catch (error) {
+    put('diagnostics-message', error.name === 'Error' ? error.message : 'O servidor do painel não respondeu ao teste.');
+  } finally {
+    diagnosticsRetry.disabled = false;
+  }
+}
+
+el('diagnostics-open').addEventListener('click', () => {
+  diagnosticsDialog.showModal();
+  testConnection();
+});
+diagnosticsRetry.addEventListener('click', testConnection);
 
 const stopDialog = el('stop-dialog');
 const stopButton = el('job-stop');
@@ -534,6 +616,7 @@ async function refresh(manual = false) {
     }
   } catch (error) {
     renderJobState();
+    renderIfs();
     renderStop();
     renderAdjustments();
     renderFinish();

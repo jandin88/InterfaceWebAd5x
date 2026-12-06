@@ -12,6 +12,7 @@
     <header class="dashboard-header">
       <div><h1>Flashforge AD5X</h1><p id="device">Monitor da impressora</p></div>
       <div class="header-actions">
+        <button id="diagnostics-open" class="secondary-button" type="button">Testar conexão</button>
         <button id="appearance-open" class="secondary-button" type="button">Personalizar</button>
         <button id="refresh" type="button">Atualizar agora</button>
       </div>
@@ -83,7 +84,11 @@
       </section>
     </div>
     <div class="overview overview-secondary">
-      <section id="filament-panel" aria-labelledby="filaments"><h2 id="filaments">Filamentos IFS</h2><ol id="slots" class="slots"></ol></section>
+      <section id="filament-panel" aria-labelledby="filaments">
+        <h2 id="filaments">Filamentos IFS</h2>
+        <ol id="slots" class="slots"></ol>
+        <p id="ifs-message" role="status"></p>
+      </section>
       <section id="last-job-panel" aria-labelledby="last-job-heading">
         <h2 id="last-job-heading">Última impressão</h2>
         <div class="last-job-content">
@@ -104,12 +109,29 @@
       <p id="files-message" role="status">Carregando…</p>
       <ul id="files"></ul>
     </section>
+    <dialog id="diagnostics-dialog" aria-labelledby="diagnostics-heading">
+      <h2 id="diagnostics-heading">Diagnóstico da conexão</h2>
+      <p id="diagnostics-message" role="status"></p>
+      <ul id="diagnostics-checks"></ul>
+      <form method="dialog" class="print-actions">
+        <button id="diagnostics-retry" class="secondary-button" type="button">Testar novamente</button>
+        <button type="submit" autofocus>Fechar</button>
+      </form>
+    </dialog>
     <dialog id="appearance-dialog" aria-labelledby="appearance-heading">
       <form method="dialog" id="appearance-form">
         <h2 id="appearance-heading">Personalizar painel</h2>
         <div class="appearance-grid">
           <label class="print-field">Tema
-            <select id="appearance-theme"><option value="dark">Escuro</option><option value="light">Claro</option><option value="system">Do sistema</option></select>
+            <select id="appearance-theme">
+              <option value="dark">Escuro</option>
+              <option value="light">Claro</option>
+              <option value="system">Do sistema</option>
+              <option value="oled">Preto OLED</option>
+              <option value="ocean">Azul oceano</option>
+              <option value="forest">Verde floresta</option>
+              <option value="sand">Areia clara</option>
+            </select>
           </label>
           <label class="print-field">Cor de destaque
             <select id="appearance-accent"><option value="blue">Azul</option><option value="mint">Verde-menta</option><option value="amber">Âmbar</option><option value="violet">Violeta</option><option value="rose">Rosa</option></select>
