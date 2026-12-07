@@ -1,28 +1,14 @@
+import { isCalibrating, stateLabel } from './printer-state.js';
+import { currentPrintInputs, estimatePrintCosts } from './print-cost.mjs';
+
 const el = id => document.getElementById(id);
 const put = (id, text) => { el(id).textContent = text; };
 const missing = '—';
-const states = new Map([
-  ['ready', 'Pronta para imprimir'],
-  ['idle', 'Em espera'],
-  ['busy', 'Ocupada'],
-  ['downloading', 'Recebendo arquivo'],
-  ['heating', 'Preparando impressão · Aquecendo'],
-  ['calibrate_doing', 'Calibrando'],
-  ['printing', 'Imprimindo'],
-  ['pausing', 'Pausando'],
-  ['pause', 'Pausada'],
-  ['paused', 'Pausada'],
-  ['canceling', 'Interrompendo impressão'],
-  ['cancel', 'Cancelada'],
-  ['cancelled', 'Cancelada'],
-  ['completed', 'Concluída'],
-  ['error', 'Erro na impressora'],
-  ['unconfirmed', 'Conclusão não confirmada'],
-]);
-const stateLabel = state => states.get(state) ?? state;
 const readyStates = new Set(['ready', 'idle', 'completed']);
 const validColor = color => /^#[\da-f]{6}$/i.test(color);
 const gramsText = grams => `${grams.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} g`;
+const reais = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const kwhFormat = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 });
 const dateText = at => new Date(at).toLocaleString('pt-BR');
 const validSlot = slot => slot?.loaded && slot.material && validColor(slot.color);
 const chartHistoryKey = 'ad5x-temperature-history';
@@ -34,7 +20,32 @@ const fileThumbnailUrl = name => `/api/file-thumbnail?${new URLSearchParams({ na
 const lastJobThumbnail = el('last-job-thumbnail');
 let legacyLastJob;
 let printerReading;
+let printerFiles = [];
 let panel = { queue: [], stock: {}, history: [] };
+
+function printCostView(input) {
+  const { filamentCents, energyCents, kwh, totalCents } = estimatePrintCosts(input, panel);
+  const subtotal = totalCents ?? filamentCents ?? energyCents;
+  const filament = filamentCents !== null ? reais.format(filamentCents / 100) : 'indisponível';
+  const energy = energyCents !== null ? `${reais.format(energyCents / 100)} (${kwhFormat.format(kwh)} kWh)` : 'indisponível';
+  return {
+    label: totalCents !== null ? 'Custo total estimado' : subtotal !== null ? 'Custo parcial estimado' : 'Custo estimado',
+    amount: subtotal === null ? missing : reais.format(subtotal / 100),
+    detail: `Filamento ${filament} · Energia ${energy}`,
+  };
+}
+
+function renderCostBlock(prefix, input) {
+  const { label, amount, detail } = printCostView(input);
+  put(`${prefix}-label`, label);
+  put(`${prefix}-amount`, amount);
+  put(`${prefix}-detail`, detail);
+}
+
+function renderCurrentCost(data = printerReading) {
+  el('job-cost').hidden = !data?.canCancel;
+  if (data?.canCancel) renderCostBlock('job-cost', currentPrintInputs(data, printerFiles));
+}
 
 try { legacyLastJob = JSON.parse(localStorage.getItem('ad5x-last-job')); } catch {}
 lastJobThumbnail.addEventListener('load', () => { lastJobThumbnail.hidden = false; });
@@ -279,7 +290,10 @@ function renderIfs(data) {
 
 function renderJobState(data) {
   const state = typeof data?.state === 'string' ? data.state.trim().toLowerCase() : '';
-  const label = states.get(state) ?? (state ? `Estado: ${data.state.trim()}` : 'Estado da impressora indisponível');
+  const label = stateLabel(state);
+  const calibrating = isCalibrating(state);
+  el('calibration-activity').hidden = !calibrating;
+  el('connection').toggleAttribute('data-calibrating', calibrating);
   el('job-state').dataset.state = state;
   put('job-state', label);
   return label;
@@ -535,6 +549,19 @@ const printQueue = el('print-queue');
 let printContext;
 let sendingPrint = false;
 
+function renderPrintCost() {
+  if (!printContext) return;
+  const file = printContext.file;
+  const price = panel.filamentPriceCentsPerKg;
+  renderCostBlock('print-cost', file);
+  const basis = el('print-cost-basis');
+  const filament = file.weight > 0 && Number.isSafeInteger(price) ? `${gramsText(file.weight)} a ${reais.format(price / 100)}/kg` : '';
+  const energy = file.time > 0 && panel.energy
+    ? `${time(file.time)} a ${panel.energy.watts} W e ${reais.format(panel.energy.centsPerKwh / 100)}/kWh` : '';
+  basis.textContent = [filament, energy].filter(Boolean).join(' · ');
+  basis.hidden = !basis.textContent;
+}
+
 function selectedMappings() {
   return Array.from(el('print-mappings').querySelectorAll('input:checked'), input => ({
     toolId: Number(input.dataset.toolId), slotId: Number(input.value), slotColor: input.dataset.slotColor,
@@ -553,7 +580,8 @@ function updatePrintPreflight() {
   const ready = readyStates.has(printer?.state) && !printer.error;
   const checks = [
     [ready ? 'ok' : 'waiting', !printer ? 'Aguardando leitura da AD5X.' : ready ? 'Impressora pronta. Confira se a mesa está livre.' :
-      printer.error ? 'Resolva o erro na AD5X antes de iniciar.' : 'A impressora precisa ficar pronta para iniciar.'],
+      printer.error ? 'Resolva o erro na AD5X antes de iniciar.' : isCalibrating(printer.state) ? 'Aguarde a AD5X terminar a calibração.' :
+        'A impressora precisa ficar pronta para iniciar.'],
   ];
   const counts = new Map();
   for (const tool of file.tools) {
@@ -602,7 +630,7 @@ function updatePrintPreflight() {
       return item;
     }));
   }
-  printStart.disabled = sendingPrint || printContext.sent || !ready || !hasChannels;
+  printStart.disabled = sendingPrint || printContext.loadingPreparation || printContext.sent || !ready || !hasChannels;
   printQueue.hidden = Boolean(queueId);
   printQueue.disabled = sendingPrint || printContext.sent || panel.queue.some(item => item.fileName === file.name);
 }
@@ -648,16 +676,26 @@ function renderMappingOptions(file, printer) {
 
 async function preparePrint(file, queueId) {
   if (printDialog.open) return;
-  const context = { file, queueId, printer: undefined, sent: false };
+  const context = { file, queueId, printer: undefined, sent: false, loadingPreparation: true };
   printContext = context;
   put('print-file', file.name);
+  renderPrintCost();
   put('print-message', '');
-  el('print-leveling').checked = true;
-  el('print-flow').checked = false;
+  el('print-leveling').checked = panel.preparation?.leveling ?? true;
+  el('print-flow').checked = panel.preparation?.flow ?? false;
+  el('print-preparation').disabled = true;
   el('print-mappings').replaceChildren();
   updatePrintPreflight();
   printDialog.showModal();
-  refreshWorkspace();
+  refreshWorkspace().then(snapshot => {
+    if (printContext !== context) return;
+    const preparation = snapshot?.preparation ?? panel.preparation;
+    el('print-leveling').checked = preparation?.leveling ?? true;
+    el('print-flow').checked = preparation?.flow ?? false;
+    el('print-preparation').disabled = false;
+    context.loadingPreparation = false;
+    updatePrintPreflight();
+  });
   try {
     const printer = await read('/api/status');
     if (printContext !== context) return;
@@ -753,7 +791,14 @@ function filterFiles() {
 
 el('file-search').addEventListener('input', filterFiles);
 
+function renderFileCost(description) {
+  const { label, amount, detail } = printCostView({ weight: Number(description.dataset.weight), time: Number(description.dataset.time) });
+  description.querySelector('.file-cost').textContent = `${label} · ${amount}`;
+  description.querySelector('.file-cost-detail').textContent = detail;
+}
+
 function renderFiles(files) {
+  printerFiles = files;
   el('files').replaceChildren(...files.map(file => {
     const item = document.createElement('li');
     item.dataset.searchName = searchable(file.name);
@@ -773,11 +818,18 @@ function renderFiles(files) {
 
     const description = document.createElement('div');
     description.className = 'file-details';
+    description.dataset.weight = file.weight ?? '';
+    description.dataset.time = file.time ?? '';
     const title = document.createElement('strong');
     title.textContent = file.name;
     const detail = document.createElement('small');
-    detail.textContent = [file.time === null ? '' : time(file.time), file.weight === null ? '' : `${file.weight.toLocaleString('pt-BR')} g`].filter(Boolean).join(' · ');
-    description.append(title, detail);
+    detail.textContent = [file.time === null ? '' : time(file.time), file.weight === null ? '' : gramsText(file.weight)].filter(Boolean).join(' · ');
+    const cost = document.createElement('small');
+    cost.className = 'file-cost';
+    const costDetail = document.createElement('small');
+    costDetail.className = 'file-cost-detail';
+    description.append(title, detail, cost, costDetail);
+    renderFileCost(description);
     item.append(media, description);
     if (file.tools?.length) {
       const button = document.createElement('button');
@@ -792,6 +844,7 @@ function renderFiles(files) {
   }));
   put('files-message', files.length ? '' : 'Nenhum arquivo recente informado.');
   filterFiles();
+  renderCurrentCost();
 }
 
 function queueButton(label, description, handler) {
@@ -848,6 +901,35 @@ function renderQueue() {
   }));
 }
 
+const filamentUsageLabels = {
+  'unknown-weight': 'Peso do arquivo indisponível',
+  unregistered: 'Saldo inicial não cadastrado',
+  'spool-changed': 'Bobina ou saldo alterado durante a impressão',
+};
+
+function appendFilamentUsage(details, job) {
+  if (!job.filamentUsage?.length) return;
+  const heading = document.createElement('p');
+  heading.className = 'panel-note';
+  if (job.state !== 'completed') {
+    heading.textContent = 'Confira o saldo do IFS após a interrupção da impressão.';
+    details.append(heading);
+    return;
+  }
+  heading.textContent = 'Baixa estimada no estoque IFS';
+  const list = document.createElement('ul');
+  list.className = 'job-events';
+  for (const usage of job.filamentUsage) {
+    const entry = document.createElement('li');
+    const description = usage.status === 'applied'
+      ? `${gramsText(usage.grams)} estimados · saldo de ${gramsText(usage.remaining)}`
+      : filamentUsageLabels[usage.status] ?? 'Saldo para conferir';
+    entry.textContent = `Canal ${usage.slotId} · ${description}`;
+    list.append(entry);
+  }
+  details.append(heading, list);
+}
+
 function renderHistory() {
   const list = el('history-items');
   const jobs = panel.history.slice(0, historyLimit);
@@ -880,6 +962,7 @@ function renderHistory() {
       events.append(entry);
     }
     details.append(summary, events);
+    appendFilamentUsage(details, job);
     row.append(details);
     return row;
   }));
@@ -891,13 +974,21 @@ async function refreshWorkspace(retryThumbnail = false) {
   const request = ++panelRequest;
   try {
     const next = await read('/api/panel');
-    if (request !== panelRequest) return;
+    if (request !== panelRequest) return next;
+    const priceChanged = next.filamentPriceCentsPerKg !== panel.filamentPriceCentsPerKg
+      || next.energy?.centsPerKwh !== panel.energy?.centsPerKwh || next.energy?.watts !== panel.energy?.watts;
     panel = next;
+    if (priceChanged) {
+      el('files').querySelectorAll('.file-details').forEach(renderFileCost);
+      renderPrintCost();
+      renderCurrentCost();
+    }
     renderQueue();
     renderHistory();
     renderLastJob(retryThumbnail);
     renderSlots();
     updatePrintPreflight();
+    return next;
   } catch {
     if (request !== panelRequest) return;
     queueSignature = historySignature = undefined;
@@ -913,12 +1004,14 @@ async function refresh(manual = false) {
   el('refresh').disabled = true;
   try {
     const data = await read('/api/status');
+    const changedJob = data.canCancel && data.file !== printerReading?.file;
     const at = Date.now();
     const stateLabel = renderJobState(data);
     render(data);
     renderJobControls(data);
     renderAdjustments(data);
     renderFinish(data, at);
+    renderCurrentCost(data);
     if (printContext) {
       if (!printContext.printer) renderMappingOptions(printContext.file, data);
       printContext.printer = data;
@@ -929,7 +1022,7 @@ async function refresh(manual = false) {
     updated = new Date().toLocaleTimeString('pt-BR');
     el('connection').removeAttribute('data-error');
     put('connection', [`Conectada · ${stateLabel}`, data.error && `Código ${data.error}`, updated].filter(Boolean).join(' · '));
-    if (manual || Date.now() - filesAt >= 60000) {
+    if (manual || changedJob || Date.now() - filesAt >= 60000) {
       filesAt = Date.now();
       try {
         renderFiles(await read('/api/files'));
@@ -944,6 +1037,7 @@ async function refresh(manual = false) {
     renderJobControls();
     renderAdjustments();
     renderFinish();
+    renderCurrentCost();
     if (printContext) {
       printContext.printer = undefined;
       updatePrintPreflight();

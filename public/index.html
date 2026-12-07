@@ -24,9 +24,11 @@
         <a href="#file-panel">Arquivos</a>
         <a href="#queue-panel">Fila</a>
         <a href="#history-panel">Histórico</a>
+        <a href="/manutencao">Manutenção</a>
       </nav>
       <p id="connection" role="status">Conectando à impressora…</p>
     </div>
+    <p id="calibration-activity" class="calibration-activity" role="status" hidden><strong>Calibrando</strong> Acompanhe o andamento na tela da AD5X.</p>
     <div class="overview" id="monitor">
       <section aria-labelledby="job">
         <div class="job-heading">
@@ -45,6 +47,11 @@
             <progress id="progress" value="0" max="100" aria-label="Progresso da impressão"></progress>
             <dl><div><dt>Decorrido</dt><dd id="elapsed">—</dd></div><div><dt>Restante</dt><dd id="remaining">—</dd></div><div><dt>Camada</dt><dd id="layers">—</dd></div></dl>
             <p class="finish" id="finish" hidden></p>
+            <div id="job-cost" class="print-cost" hidden>
+              <span id="job-cost-label">Custo estimado</span>
+              <strong id="job-cost-amount">—</strong>
+              <small id="job-cost-detail"></small>
+            </div>
           </div>
           <img id="job-preview" alt="Prévia do modelo da impressão" hidden>
         </div>
@@ -92,6 +99,7 @@
       <section id="filament-panel" aria-labelledby="filaments">
         <h2 id="filaments">Filamentos IFS</h2>
         <ol id="slots" class="slots"></ol>
+        <p class="panel-note">Cadastre o peso restante por canal. O painel desconta o consumo estimado após concluir uma impressão iniciada aqui.</p>
         <p id="ifs-message" role="status"></p>
         <p id="stock-status" role="status"></p>
       </section>
@@ -186,9 +194,9 @@
         <h2 id="stock-heading">Estoque de filamento</h2>
         <p id="stock-slot"></p>
         <label class="print-field">Filamento restante (g)
-          <input id="stock-grams" type="number" min="0" max="30000" step="0.1" required>
+          <input id="stock-grams" type="number" inputmode="decimal" min="0" max="30000" step="any" required>
         </label>
-        <p class="panel-note">Informe o peso líquido da bobina. Atualize o valor após consumir filamento ou trocar o carretel.</p>
+        <p class="panel-note">Informe o peso líquido do filamento. Atualize o saldo ao trocar a bobina ou ao imprimir por outro aplicativo.</p>
         <p id="stock-message" role="status"></p>
         <div class="print-actions">
           <button id="stock-close" class="secondary-button" type="button">Voltar</button>
@@ -201,9 +209,15 @@
       <form id="print-form">
         <h2 id="print-heading">Preparar impressão</h2>
         <p id="print-file"></p>
+        <div class="print-cost">
+          <span id="print-cost-label">Custo estimado</span>
+          <strong id="print-cost-amount">—</strong>
+          <small id="print-cost-detail"></small>
+          <small id="print-cost-basis" hidden></small>
+        </div>
         <ul id="print-checks" class="print-checks" aria-label="Verificação antes de imprimir" aria-live="polite"></ul>
         <div id="print-mappings"></div>
-        <fieldset class="print-options">
+        <fieldset id="print-preparation" class="print-options">
           <legend>Preparação</legend>
           <label><input id="print-leveling" type="checkbox" checked> Nivelamento automático</label>
           <label><input id="print-flow" type="checkbox"> Calibração de fluxo</label>

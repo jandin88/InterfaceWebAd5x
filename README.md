@@ -164,9 +164,19 @@ Se receber `503`, confira se as três chaves da impressora estão preenchidas. S
 - **Verificação antes de imprimir.** O painel verifica o estado da AD5X, os materiais, as cores dos canais escolhidos e a quantidade de canais disponíveis. Se os pesos estiverem cadastrados, compara o saldo estimado com o consumo informado no arquivo. O aviso de estoque ajuda a conferir a bobina antes de iniciar.
 - **Pausar e retomar.** Os botões aparecem conforme o estado do trabalho. Após enviar um comando, a confirmação do estado chega na próxima leitura da AD5X.
 - **Histórico.** O servidor consulta a AD5X mesmo com a página fechada. O painel mantém até 100 trabalhos finalizados, além do trabalho atual, com progresso e linha do tempo. Se a impressora voltar a ficar pronta entre duas leituras e o fim não for observado, o painel registra **Conclusão não confirmada**.
-- **Estoque por carretel.** Em **Filamentos IFS**, informe o peso líquido restante de cada canal em gramas. O valor é manual. Atualize-o depois de consumir filamento ou trocar a bobina. O painel associa a estimativa à combinação de material e cor do canal.
+- **Estoque por carretel.** Em **Filamentos IFS**, informe o peso líquido restante de cada canal. Para as impressões iniciadas no painel, o servidor salva a estimativa do fatiador por canal e desconta os gramas quando a AD5X confirma a conclusão. A baixa aparece no **Histórico**. Confira o saldo após cancelamentos, trocas de bobina ou impressões iniciadas no Orca ou na tela da AD5X.
 
 No Node.js, os dados ficam em `data/` na pasta de execução. Use `PANEL_DATA_DIR` para escolher outro diretório. No Docker, preserve o volume montado em `/app/data` ao recriar o contêiner. O Docker Compose e o script `deploy.sh` já montam um volume.
+
+## Manutenção e calibração
+
+Abra **Manutenção** na navegação do painel. Nessa página você pode salvar os padrões de nivelamento automático e calibração de fluxo para o próximo **Preparar impressão**, consultar firmware e temperaturas, controlar a luz quando a API informar seu estado e retornar os eixos à posição inicial. O retorno exige firmware AD5X 1.1.6 ou posterior, mesa e área de movimento livres, e a leitura **Pronta** da impressora. [Comandos LAN da AD5X](https://github.com/Parallel-7/flashforge-api-docs/wiki/AD5X#homingctrl_cmd)
+
+Na tela da AD5X, abra **Configurações → Nivelamento e calibração** para iniciar nivelamento avulso da mesa, compensação de vibração ou calibração de temperatura do bico (PID). O painel mostra **Calibrando** quando a API informa que uma rotina está em andamento. [Manual da AD5X](https://wiki.flashforge.com/resource/pictures/ad5x_picture/ad5x_introduction/ad5x_user_guide_%28cn%2Ben%29.pdf#page=22)
+
+Em **Manutenção → Custos de impressão**, os valores iniciais são **R$ 70,00/kg** de filamento, **R$ 1,00/kWh** de tarifa e **120 W** de potência média estimada. O painel salva os ajustes no servidor. Os 120 W são uma referência arredondada com base no consumo medido durante uma impressão em PLA. [Teste de consumo da AD5X](https://www.china-gadgets.de/flashforge-ad5x-im-test-vom-release-flop-zum-heimlichen-amazon-bestseller/)
+
+Em **Arquivos**, **Preparar impressão** e **Impressão atual**, o painel mostra os valores de filamento e energia e soma os dois quando ambos estão disponíveis. O material usa o peso do arquivo. A energia usa a potência média multiplicada pela duração prevista. Se o arquivo da impressão atual não trouxer duração, o painel usa o tempo decorrido mais o restante informado pela AD5X, quando disponíveis. Uma peça de 100 g com duração prevista de 2 horas custa R$ 7,24 com os valores iniciais (R$ 7,00 de filamento e R$ 0,24 de energia).
 
 ## Referência da comunicação com a AD5X
 

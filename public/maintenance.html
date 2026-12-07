@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Manutenção · Flashforge AD5X</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/maintenance.js"></script>
+</head>
+<body>
+  <main>
+    <header class="dashboard-header">
+      <div><h1>Manutenção</h1><p id="device">Flashforge AD5X</p></div>
+      <button id="refresh" type="button">Atualizar estado</button>
+    </header>
+    <div class="dashboard-toolbar">
+      <nav aria-label="Navegação do painel">
+        <a href="/">Voltar ao painel</a>
+        <a href="/manutencao" aria-current="page">Manutenção</a>
+      </nav>
+      <p id="connection" role="status">Consultando a impressora…</p>
+    </div>
+    <p id="calibration-activity" class="calibration-activity" role="status" hidden><strong>Calibrando</strong> Acompanhe o andamento na tela da AD5X.</p>
+    <div class="overview maintenance-overview">
+      <section aria-labelledby="preparation-heading">
+        <h2 id="preparation-heading">Padrões de preparação</h2>
+        <p>Defina as opções iniciais de <strong>Preparar impressão</strong>. Você pode ajustá-las para cada trabalho.</p>
+        <form id="preparation-form">
+          <fieldset id="preparation-fields" class="print-options" disabled>
+            <legend>Antes de imprimir</legend>
+            <label><input id="default-leveling" type="checkbox" checked> Nivelamento automático da mesa</label>
+            <label><input id="default-flow" type="checkbox"> Calibração de fluxo</label>
+          </fieldset>
+          <button id="save-preparation" type="submit" disabled>Salvar padrões</button>
+        </form>
+        <p id="preparation-message" class="panel-note" role="status"></p>
+      </section>
+      <section aria-labelledby="price-heading">
+        <h2 id="price-heading">Custos de impressão</h2>
+        <form id="price-form">
+          <label class="print-field">Preço do filamento (R$ por kg)
+            <input id="filament-price" type="number" inputmode="decimal" min="0" step="0.01" required disabled>
+          </label>
+          <p class="panel-note">O painel usa este valor e o peso da peça para estimar o custo de material.</p>
+          <button id="save-price" type="submit" disabled>Salvar preço</button>
+        </form>
+        <p id="price-message" class="panel-note" role="status"></p>
+        <form id="energy-form">
+          <fieldset id="energy-fields" class="print-options" disabled>
+            <legend>Energia elétrica</legend>
+            <div class="energy-settings">
+              <label class="print-field">Tarifa (R$ por kWh)
+                <input id="energy-rate" type="number" inputmode="decimal" min="0" step="0.01" required>
+              </label>
+              <label class="print-field">Potência média (W)
+                <input id="energy-watts" type="number" inputmode="numeric" min="1" step="1" required>
+              </label>
+            </div>
+            <p class="panel-note">A referência inicial da AD5X é 120 W durante a impressão. O painel usa a potência média e o tempo previsto para estimar o consumo.</p>
+          </fieldset>
+          <button id="save-energy" type="submit" disabled>Salvar energia</button>
+        </form>
+        <p id="energy-message" class="panel-note" role="status"></p>
+      </section>
+    </div>
+    <div class="overview maintenance-overview">
+      <section aria-labelledby="control-heading">
+        <h2 id="control-heading">Controles da impressora</h2>
+        <ul class="work-list maintenance-controls">
+          <li>
+            <div><strong>Luz da impressora</strong><p id="light-state">Aguardando leitura…</p></div>
+            <button id="change-light" type="button" class="secondary-button" disabled>Alterar luz</button>
+          </li>
+          <li>
+            <div><strong>Posição inicial dos eixos</strong><p id="home-state">Aguardando leitura…</p></div>
+            <button id="home-axes" type="button" class="secondary-button" disabled>Retornar eixos</button>
+          </li>
+        </ul>
+        <p id="control-message" class="panel-note" role="status"></p>
+      </section>
+      <section aria-labelledby="reading-heading">
+        <h2 id="reading-heading">Leituras da AD5X</h2>
+        <dl class="maintenance-readings">
+          <div><dt>Firmware</dt><dd id="firmware">—</dd></div>
+          <div><dt>Bico</dt><dd id="nozzle-temperature">—</dd></div>
+          <div><dt>Mesa</dt><dd id="bed-temperature">—</dd></div>
+        </dl>
+      </section>
+    </div>
+    <dialog id="home-dialog" aria-labelledby="home-heading" aria-describedby="home-description">
+      <form method="dialog">
+        <h2 id="home-heading">Retornar os eixos?</h2>
+        <p id="home-description">Confirme que a mesa está livre e que mãos e objetos estão fora da área de movimento.</p>
+        <div class="print-actions">
+          <button class="secondary-button" value="back" autofocus>Voltar</button>
+          <button value="home">Confirmar retorno</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

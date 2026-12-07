@@ -7,6 +7,23 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { dashboard } from './server.mjs';
+import { observeJob, planFilament, registerFilamentPlan } from './panel-state.mjs';
+import { currentPrintInputs, estimatePrintCosts } from './public/print-cost.mjs';
+
+test('estima energia em kWh e soma os custos conhecidos da impressão atual', () => {
+  const settings = { filamentPriceCentsPerKg: 7000, energy: { watts: 120, centsPerKwh: 100 } };
+  const printer = { file: '/data/peca.3mf', state: 'printing', elapsed: 1800, remaining: 5400 };
+  const model = { name: 'peca.3mf', weight: 125, time: 7200 };
+  assert.deepEqual(estimatePrintCosts(currentPrintInputs(printer, [model]), settings), {
+    filamentCents: 875, kwh: 0.24, energyCents: 24, totalCents: 899,
+  });
+  assert.deepEqual(estimatePrintCosts(currentPrintInputs(printer, []), settings), {
+    filamentCents: null, kwh: 0.24, energyCents: 24, totalCents: null,
+  });
+  assert.deepEqual(estimatePrintCosts({ weight: 125, time: null }, settings), {
+    filamentCents: 875, kwh: null, energyCents: null, totalCents: null,
+  });
+});
 
 test('consulta a impressora via POST e expõe somente os dados do painel', async (t) => {
   let printerCode = 0;
@@ -160,7 +177,7 @@ test('inicia arquivo salvo com os canais IFS validados', async (t) => {
   assert.deepEqual(adjustment.payload, { cmd: 'jobCtl_cmd', args: { jobID: '', action: 'cancel' } });
 });
 
-test('guarda fila, estoque e histórico no servidor e revalida a fila antes de imprimir', async (t) => {
+test('persiste os dados do painel e revalida a fila antes de imprimir', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'ad5x-test-'));
   let state = 'ready';
   let printFileName = '';
@@ -178,8 +195,15 @@ test('guarda fila, estoque e histórico no servidor e revalida a fila antes de i
     if (req.url === '/printGcode') starts++;
     res.end(JSON.stringify({ code: 0, detail: { status: state, printFileName, matlStationInfo: { slotInfos: [
       { slotId: 2, hasFilament: true, materialName: 'PETG', materialColor },
-    ] } }, gcodeListDetail: ['peca.3mf', 'base.3mf'].map(gcodeFileName => ({
-      gcodeFileName, gcodeToolCnt: 1, gcodeToolDatas: [{ toolId: 0, materialName: 'PETG', materialColor: '#112233', filamentWeight: 70 }],
+      { slotId: 4, hasFilament: true, materialName: 'PETG', materialColor: '#006611' },
+    ] } }, gcodeListDetail: [
+      { gcodeFileName: 'peca.3mf', totalFilamentWeight: 85, filamentWeight: 70 },
+      { gcodeFileName: 'base.3mf', totalFilamentWeight: 0, filamentWeight: 70 },
+      { gcodeFileName: 'sem-peso.3mf' },
+    ].map(({ gcodeFileName, totalFilamentWeight, filamentWeight }) => ({
+      gcodeFileName, totalFilamentWeight, gcodeToolCnt: gcodeFileName === 'peca.3mf' ? 2 : 1,
+      gcodeToolDatas: [{ toolId: 0, materialName: 'PETG', materialColor: '#112233', filamentWeight },
+        ...(gcodeFileName === 'peca.3mf' ? [{ toolId: 1, materialName: 'PETG', materialColor: '#006611', filamentWeight: 15.25 }] : [])],
     })) }));
   }).listen(0, '127.0.0.1');
   await once(printer, 'listening');
@@ -203,10 +227,23 @@ test('guarda fila, estoque e histórico no servidor e revalida a fila antes de i
     }
     assert.fail('O histórico não registrou o evento da impressora');
   };
-  assert.equal((await get('files'))[0].tools[0].weight, 70);
+  const files = await get('files');
+  assert.equal(files[0].tools[0].weight, 70);
+  assert.deepEqual(files.map(file => file.weight), [85, 70, null]);
+  assert.equal((await get('panel')).filamentPriceCentsPerKg, 7000);
+  assert.equal((await post('maintenance', { action: 'filament-price', centsPerKg: -1 })).status, 400);
+  assert.equal((await post('maintenance', { action: 'filament-price', centsPerKg: 8250.5 })).status, 400);
+  assert.equal((await post('maintenance', { action: 'filament-price', centsPerKg: 8250 })).status, 200);
+  assert.deepEqual((await get('panel')).energy, { watts: 120, centsPerKwh: 100 });
+  assert.equal((await post('maintenance', { action: 'energy', watts: 0, centsPerKwh: 100 })).status, 400);
+  assert.equal((await post('maintenance', { action: 'energy', watts: 180, centsPerKwh: -1 })).status, 400);
+  assert.equal((await post('maintenance', { action: 'energy', watts: 180, centsPerKwh: 150 })).status, 200);
   assert.equal((await post('queue', { action: 'add', fileName: 'peca.3mf' }, 'http://example.test')).status, 403);
   assert.equal((await post('stock', { slotId: 2, grams: -10, color: materialColor, material: 'PETG' })).status, 400);
   assert.equal((await post('stock', { slotId: 2, grams: 90, color: materialColor, material: 'PETG' })).status, 200);
+  assert.equal((await post('stock', { slotId: 4, grams: 600, color: '#006611', material: 'PETG' })).status, 200);
+  assert.deepEqual((await get('panel')).preparation, { leveling: true, flow: false });
+  assert.equal((await post('maintenance', { action: 'preparation', leveling: false, flow: true })).status, 200);
   assert.equal((await post('queue', { action: 'add', fileName: 'peca.3mf' })).status, 200);
   assert.equal((await post('queue', { action: 'add', fileName: 'base.3mf' })).status, 200);
   const [first, second] = (await get('panel')).queue;
@@ -216,9 +253,14 @@ test('guarda fila, estoque e histórico no servidor e revalida a fila antes de i
   await new Promise(resolve => app.close(resolve));
   await startPanel();
   const snapshot = await get('panel');
+  assert.equal(snapshot.filamentPriceCentsPerKg, 8250);
+  assert.deepEqual(snapshot.energy, { watts: 180, centsPerKwh: 150 });
+  assert.deepEqual(snapshot.preparation, { leveling: false, flow: true });
   assert.equal(snapshot.stock[2].grams, 90);
   assert.deepEqual(snapshot.queue.map(item => item.fileName), ['base.3mf', 'peca.3mf']);
-  const print = { queueId: first.id, fileName: first.fileName, mappings: [{ toolId: 0, slotId: 2, slotColor: materialColor }] };
+  const print = { queueId: first.id, fileName: first.fileName, mappings: [
+    { toolId: 0, slotId: 2, slotColor: materialColor }, { toolId: 1, slotId: 4, slotColor: '#006611' },
+  ] };
   materialColor = '#445566';
   assert.equal((await post('print', print)).status, 409);
   assert.equal((await get('panel')).queue.length, 2);
@@ -229,18 +271,109 @@ test('guarda fila, estoque e histórico no servidor e revalida a fila antes de i
   assert.equal((await post('queue', { action: 'remove', id: second.id })).status, 200);
   assert.equal((await get('panel')).queue.length, 0);
 
-  printFileName = 'peca.3mf';
+  printFileName = '/data/peca.3mf';
   state = 'printing';
   await waitForJob(job => job.state === 'printing');
   state = 'canceling';
   await waitForJob(job => job.events.some(event => event.state === 'canceling'));
   state = 'pause';
-  await waitForJob(job => !job.endedAt && job.state === 'pause');
-  state = 'completed';
-  await waitForJob(job => job.endedAt && job.state === 'completed');
+  const paused = await waitForJob(job => !job.endedAt && job.state === 'pause');
+  assert.equal(paused.stock[2].grams, 90);
+  assert.equal(paused.stock[4].grams, 600);
   await new Promise(resolve => app.close(resolve));
   await startPanel();
-  const { history } = await get('panel');
+  printFileName = 'peca.3mf';
+  state = 'completed';
+  const completed = await waitForJob(job => job.endedAt && job.state === 'completed');
+  assert.equal(completed.stock[2].grams, 20);
+  assert.equal(completed.stock[4].grams, 584.75);
+  await new Promise(resolve => app.close(resolve));
+  await startPanel();
+  await get('status');
+  const { history, stock } = await get('panel');
+  assert.equal(stock[2].grams, 20);
+  assert.equal(stock[4].grams, 584.75);
   assert.equal(history.length, 1);
   assert.deepEqual(history[0].events.map(event => event.state), ['printing', 'canceling', 'pause', 'completed']);
+  assert.deepEqual(history[0].filamentUsage, [
+    { slotId: 2, grams: 70, status: 'applied', remaining: 20 },
+    { slotId: 4, grams: 15.25, status: 'applied', remaining: 584.75 },
+  ]);
+});
+
+test('preserva o saldo de uma bobina recadastrada e de impressões sem conclusão confirmada', () => {
+  const file = { name: 'peca.3mf', tools: [{ weight: null }], weight: 45 };
+  const slots = [{ id: 1, loaded: true, material: 'PETG', color: '#112233' }];
+  const stock = { 2: { grams: 600, material: 'PETG', color: '#112233', revision: 'primeira' } };
+  const data = { history: [], stock };
+  const reading = { file: file.name, slots };
+  const plan = () => planFilament(stock, file, [{ slotId: 2 }], slots);
+  registerFilamentPlan(data, file.name, plan(), 100);
+  observeJob(data, { ...reading, state: 'printing' }, 101);
+  stock[2] = { ...stock[2], grams: 1000, revision: 'nova' };
+  observeJob(data, { ...reading, state: 'completed' }, 200);
+  assert.equal(stock[2].grams, 1000);
+  assert.deepEqual(data.history[0].filamentUsage, [{ slotId: 2, grams: 45, status: 'spool-changed' }]);
+
+  observeJob(data, { ...reading, file: '', state: 'ready' }, 300);
+  registerFilamentPlan(data, file.name, plan(), 301);
+  observeJob(data, { ...reading, state: 'printing' }, 302);
+  observeJob(data, { ...reading, state: 'cancel' }, 400);
+  observeJob(data, { ...reading, file: '', state: 'ready' }, 500);
+  assert.equal(stock[2].grams, 1000);
+  assert.deepEqual(data.history[0].filamentUsage, [{ slotId: 2, grams: 45, status: 'unfinished' }]);
+
+  observeJob(data, { ...reading, state: 'printing' }, 501);
+  observeJob(data, { ...reading, state: 'completed' }, 600);
+  assert.equal(stock[2].grams, 1000);
+  assert.equal(data.history[0].filamentUsage, undefined);
+});
+
+test('expõe a tela de manutenção e limita o retorno dos eixos ao estado pronto', async (t) => {
+  let state = 'calibrate_doing';
+  let firmwareVersion = '1.1.6';
+  let lightStatus = 'close';
+  let command;
+  const printer = createServer(async (req, res) => {
+    const input = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
+    if (req.url === '/control') {
+      command = input.payload;
+      if (input.payload.cmd === 'lightControl_cmd') lightStatus = input.payload.args.status;
+    }
+    res.end(JSON.stringify({ code: 0, detail: { status: state, firmwareVersion, lightStatus } }));
+  }).listen(0, '127.0.0.1');
+  t.after(() => printer.close());
+  await once(printer, 'listening');
+  const app = dashboard({ origin: `http://127.0.0.1:${printer.address().port}`, serialNumber: 'serial', checkCode: 'secret' })
+    .listen(0, '127.0.0.1');
+  t.after(() => app.close());
+  await once(app, 'listening');
+  const url = `http://127.0.0.1:${app.address().port}`;
+  const status = async () => (await fetch(`${url}/api/status`)).json();
+  const maintenance = (body, origin = url) => fetch(`${url}/api/maintenance`, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const page = await fetch(`${url}/manutencao`);
+  assert.equal(page.status, 200);
+  const maintenancePage = await page.text();
+  assert.match(maintenancePage, /Padrões de preparação/);
+  assert.doesNotMatch(maintenancePage, /Calibrações da AD5X/);
+  assert.equal((await status()).state, 'calibrate_doing');
+  assert.equal((await status()).canHome, false);
+  assert.equal((await maintenance({ action: 'home', clearArea: true })).status, 409);
+  assert.equal(command, undefined);
+  state = 'ready';
+  firmwareVersion = '1.1.5';
+  assert.equal((await maintenance({ action: 'home', clearArea: true })).status, 409);
+  assert.equal(command, undefined);
+  firmwareVersion = '1.1.6';
+  assert.equal((await status()).canHome, true);
+  assert.equal((await maintenance({ action: 'home' })).status, 400);
+  assert.equal((await maintenance({ action: 'home', clearArea: true }, 'http://example.test')).status, 403);
+  assert.equal((await maintenance({ action: 'light', on: true })).status, 200);
+  assert.deepEqual(command, { cmd: 'lightControl_cmd', args: { status: 'open' } });
+  assert.equal((await status()).light, true);
+  assert.equal((await maintenance({ action: 'home', clearArea: true })).status, 200);
+  assert.deepEqual(command, { cmd: 'homingCtrl_cmd' });
+  assert.equal((await maintenance({ action: 'home', clearArea: true })).status, 409);
 });

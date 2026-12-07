@@ -3,12 +3,16 @@ import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { observeJob, panelStore } from './panel-state.mjs';
+import { observeJob, panelStore, planFilament, registerFilamentPlan } from './panel-state.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
+  ['/manutencao', ['maintenance.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/maintenance.js', ['maintenance.js', 'text/javascript']],
+  ['/printer-state.js', ['printer-state.js', 'text/javascript']],
+  ['/print-cost.mjs', ['print-cost.mjs', 'text/javascript']],
 ]);
 const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const string = value => typeof value === 'string' ? value : '';
@@ -16,6 +20,9 @@ const validColor = value => /^#[\da-f]{6}$/i.test(value);
 const cancellableStates = new Set(['printing', 'heating', 'pause', 'paused', 'pausing']);
 const pausedStates = new Set(['pause', 'paused']);
 const readyStates = new Set(['ready', 'idle', 'completed']);
+const defaultPreparation = { leveling: true, flow: false };
+const defaultFilamentPriceCentsPerKg = 7000;
+const defaultEnergy = { watts: 120, centsPerKwh: 100 };
 const adjustments = new Map([
   ['speed', ['printerCtl_cmd', 'speed', 50, 500]],
   ['fan', ['printerCtl_cmd', 'coolingFan', 0, 100]],
@@ -34,19 +41,32 @@ function listFiles(data) {
     const validTools = tools.length >= 1 && tools.length <= 4 && tools.length === file?.gcodeToolCnt
       && new Set(tools.map(tool => tool.id)).size === tools.length
       && tools.every(tool => Number.isInteger(tool.id) && tool.id >= 0 && tool.id <= 3 && tool.material && validColor(tool.color));
+    const totalWeight = number(file?.totalFilamentWeight);
+    const toolWeight = validTools && tools.every(tool => tool.weight !== null)
+      ? tools.reduce((sum, tool) => sum + tool.weight, 0) : null;
     return {
       name: typeof file === 'string' ? file : string(file?.gcodeFileName),
-      time: number(file?.printingTime), weight: number(file?.totalFilamentWeight), tools: validTools ? tools : [],
+      time: number(file?.printingTime), weight: totalWeight > 0 ? totalWeight : number(toolWeight), tools: validTools ? tools : [],
     };
   }).filter(file => file.name);
+}
+
+function supportsHoming(firmware) {
+  const parts = /^v?(\d+)\.(\d+)\.(\d+)(?:$|[-+._ ])/i.exec(firmware);
+  if (!parts) return false;
+  const [major, minor, patch] = parts.slice(1).map(Number);
+  return major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 6)));
 }
 
 function status(detail) {
   const progress = number(detail.printProgress);
   const { slotInfos: slots, currentSlot } = detail.matlStationInfo ?? {};
+  const homeSupported = supportsHoming(string(detail.firmwareVersion));
   return {
     name: string(detail.name), firmware: string(detail.firmwareVersion), state: string(detail.status),
     file: string(detail.printFileName), error: string(detail.errorCode),
+    light: detail.lightStatus === 'open' ? true : detail.lightStatus === 'close' ? false : null,
+    homeSupported, canHome: homeSupported && readyStates.has(detail.status) && !detail.errorCode,
     canCancel: Boolean(string(detail.printFileName)) && cancellableStates.has(detail.status),
     jobAction: !detail.errorCode && string(detail.printFileName)
       ? detail.status === 'printing' ? 'pause' : pausedStates.has(detail.status) ? 'resume' : null : null,
@@ -71,6 +91,10 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
   let startingQueueId;
   let controllingJob = false;
   let lastStart = -Infinity;
+  let homing = false;
+  let lastHome = -Infinity;
+  const homePending = () => homing || Date.now() - lastHome < 5000;
+  const printPending = () => starting || Date.now() - lastStart < 10000;
   let historyUnavailable = false;
   function printerRequest(path, fields, timeout = 4500) {
     return fetch(new URL(path, origin), {
@@ -309,14 +333,67 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
     }
     const stock = await store.update(data => {
       if (grams === null) delete data.stock[slotId];
-      else data.stock[slotId] = { grams, material, color, updatedAt: Date.now() };
+      else data.stock[slotId] = { grams, material, color, updatedAt: Date.now(), revision: randomUUID() };
       return data.stock;
     });
     return send(200, { stock });
   }
 
+  async function maintenance({ action, on, clearArea, leveling, flow, centsPerKg, watts, centsPerKwh }, send) {
+    if (action === 'preparation') {
+      if (typeof leveling !== 'boolean' || typeof flow !== 'boolean') {
+        return send(400, { error: 'Informe as duas preferências de preparação.' });
+      }
+      const preparation = await store.update(state => state.preparation = { leveling, flow });
+      return send(200, { preparation });
+    }
+    if (action === 'filament-price') {
+      if (!Number.isSafeInteger(centsPerKg) || centsPerKg < 0) {
+        return send(400, { error: 'Informe um preço em reais por quilo com até duas casas decimais.' });
+      }
+      await store.update(state => { state.filamentPriceCentsPerKg = centsPerKg; });
+      return send(200, { filamentPriceCentsPerKg: centsPerKg });
+    }
+    if (action === 'energy') {
+      if (!Number.isSafeInteger(watts) || watts <= 0 || !Number.isSafeInteger(centsPerKwh) || centsPerKwh < 0) {
+        return send(400, { error: 'Informe a potência em watts inteiros e uma tarifa válida por kWh.' });
+      }
+      const energy = await store.update(state => state.energy = { watts, centsPerKwh });
+      return send(200, { energy });
+    }
+    if (action !== 'home' && action !== 'light') return send(400, { error: 'Comando de manutenção desconhecido.' });
+    const moving = action === 'home';
+    if (moving && clearArea !== true) return send(400, { error: 'Confirme que a mesa e a área de movimento estão livres.' });
+    if (!moving && typeof on !== 'boolean') return send(400, { error: 'Informe se deseja ligar ou desligar a luz.' });
+    if (moving && (homePending() || printPending())) return send(409, { error: 'Aguarde a operação em andamento na AD5X.' });
+    if (moving) homing = true;
+    let sent = false;
+    try {
+      const reading = await query('/detail');
+      if (reading?.code !== 0 || typeof reading.detail?.status !== 'string') throw new Error('Status indisponível');
+      const printer = status(reading.detail);
+      if (moving && !printer.homeSupported) return send(409, { error: 'O retorno pela rede requer firmware AD5X 1.1.6 ou posterior.' });
+      if (moving && !printer.canHome) return send(409, { error: 'A AD5X precisa estar pronta e sem erro para mover os eixos.' });
+      if (!moving && printer.light === null) return send(409, { error: 'A AD5X não informou o estado da luz.' });
+      if (!moving && printer.light === on) return send(200, { ok: true });
+
+      if (moving) lastHome = Date.now();
+      sent = true;
+      const code = moving ? await control('homingCtrl_cmd') : await control('lightControl_cmd', { status: on ? 'open' : 'close' });
+      if (code !== 0) {
+        if (moving) lastHome = -Infinity;
+        return send(409, { error: `A AD5X recusou o comando (código ${code}).` });
+      }
+      return send(200, { ok: true });
+    } catch {
+      return send(502, { error: sent ? 'Comando sem confirmação. Confira a tela da AD5X.' : 'Não foi possível consultar a impressora.' });
+    } finally {
+      if (moving) homing = false;
+    }
+  }
+
   async function startPrint(selection, send) {
-    if (starting || Date.now() - lastStart < 10000) return send(409, { error: 'Aguarde a confirmação da última solicitação na impressora.' });
+    if (printPending() || homePending()) return send(409, { error: 'Aguarde a operação em andamento na AD5X.' });
     const { fileName, mappings, leveling = true, flow = false, queueId } = selection;
     if (typeof leveling !== 'boolean' || typeof flow !== 'boolean') return send(400, { error: 'Selecione as opções de preparação.' });
     if (typeof fileName !== 'string' || !Array.isArray(mappings) || mappings.length < 1 || mappings.length > 4) {
@@ -353,7 +430,10 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
         return send(409, { error: 'Confira se os canais selecionados continuam carregados com a cor e o material exibidos, sem repetir canais.' });
       }
 
-      lastStart = Date.now();
+      const snapshot = await store.read().catch(() => null);
+      const filamentPlan = snapshot && planFilament(snapshot.stock, file, materialMappings, printer.slots);
+      const requestedAt = Date.now();
+      lastStart = requestedAt;
       sent = true;
       const response = await printerRequest('/printGcode', {
         fileName, levelingBeforePrint: leveling, flowCalibration: flow, firstLayerInspection: false, timeLapseVideo: false,
@@ -369,12 +449,17 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
         lastStart = -Infinity;
         return send(409, { error: `A AD5X recusou o início (código ${result.code}). Confira a tela da impressora.` });
       }
-      if (startingQueueId) {
-        try {
-          await store.update(state => { state.queue = state.queue.filter(item => item.id !== queueId); });
-        } catch {
-          return send(200, { ok: true, warning: 'A impressão foi aceita. O item ainda pode aparecer na fila porque a atualização falhou.' });
-        }
+      try {
+        if (!filamentPlan) throw new Error('Estoque indisponível');
+        await store.update(state => {
+          registerFilamentPlan(state, fileName, filamentPlan, requestedAt);
+          if (queueId !== undefined) state.queue = state.queue.filter(item => item.id !== queueId);
+        });
+      } catch {
+        const warning = queueId === undefined
+          ? 'A AD5X aceitou a impressão. O estoque precisa ser conferido porque o consumo não pôde ser registrado.'
+          : 'A AD5X aceitou a impressão. Confira a fila e o estoque porque a atualização falhou.';
+        return send(200, { ok: true, warning });
       }
       return send(200, { ok: true });
     } catch {
@@ -390,7 +475,7 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
   const commands = new Map([
     ['/api/print', startPrint], ['/api/adjust', adjustPrint], ['/api/job', jobCommand],
     ['/api/cancel', (selection, send) => jobCommand(selection, send, true)],
-    ['/api/queue', changeQueue], ['/api/stock', changeStock],
+    ['/api/queue', changeQueue], ['/api/stock', changeStock], ['/api/maintenance', maintenance],
   ]);
   const app = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -412,8 +497,10 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
     if (path === '/api/diagnostics') return send(200, await diagnose());
     if (path === '/api/panel') {
       try {
-        const { queue, stock, history, active } = await store.read();
-        return send(200, { queue, stock, history: active ? [active, ...history] : history });
+        const { queue, stock, history, active, preparation = defaultPreparation,
+          filamentPriceCentsPerKg = defaultFilamentPriceCentsPerKg, energy = defaultEnergy } = await store.read();
+        const jobs = active ? [{ ...active, filamentPlan: undefined }, ...history] : history;
+        return send(200, { queue, stock, history: jobs, preparation, filamentPriceCentsPerKg, energy });
       } catch {
         return send(500, { error: 'Não foi possível acessar os dados salvos do painel.' });
       }
@@ -463,7 +550,8 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
       if (data.code !== 0) throw new Error('Resposta inválida');
       if (readingStatus) {
         if (typeof data.detail?.status !== 'string') throw new Error('Status indisponível');
-        return send(200, status(data.detail));
+        const printer = status(data.detail);
+        return send(200, { ...printer, canHome: printer.canHome && !homePending() && !printPending() });
       }
       return send(200, listFiles(data));
     } catch {
