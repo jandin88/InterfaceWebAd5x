@@ -358,6 +358,10 @@ test('expõe a tela de manutenção e limita o retorno dos eixos ao estado pront
   const maintenancePage = await page.text();
   assert.match(maintenancePage, /Padrões de preparação/);
   assert.doesNotMatch(maintenancePage, /Calibrações da AD5X/);
+  assert.match(maintenancePage, /class="workspace-sidebar"/);
+  assert.match(maintenancePage, /href="\/manutencao" aria-current="page"/);
+  assert.doesNotMatch(maintenancePage, /href="\/mapa-da-mesa"/);
+  assert.doesNotMatch(maintenancePage, /href="\/sistema"/);
   assert.equal((await status()).state, 'calibrate_doing');
   assert.equal((await status()).canHome, false);
   assert.equal((await maintenance({ action: 'home', clearArea: true })).status, 409);
@@ -376,4 +380,99 @@ test('expõe a tela de manutenção e limita o retorno dos eixos ao estado pront
   assert.equal((await maintenance({ action: 'home', clearArea: true })).status, 200);
   assert.deepEqual(command, { cmd: 'homingCtrl_cmd' });
   assert.equal((await maintenance({ action: 'home', clearArea: true })).status, 409);
+});
+
+test('envia o arquivo por multipart sem iniciar a impressão', async (t) => {
+  let state = 'ready';
+  let upload;
+  const printer = createServer(async (req, res) => {
+    const body = Buffer.concat(await Array.fromAsync(req));
+    if (req.url === '/uploadGcode') upload = { headers: req.headers, body };
+    res.end(JSON.stringify({ code: 0, detail: { status: state }, gcodeList: ['ja-enviado.3mf'] }));
+  }).listen(0, '127.0.0.1');
+  t.after(() => printer.close());
+  await once(printer, 'listening');
+  const app = dashboard({ origin: `http://127.0.0.1:${printer.address().port}`, serialNumber: 'serie', checkCode: 'teste' })
+    .listen(0, '127.0.0.1');
+  t.after(() => app.close());
+  await once(app, 'listening');
+  const url = `http://127.0.0.1:${app.address().port}`;
+  const contents = Buffer.from([0, 0x50, 0x4b, 0xff, 0, 0x31]);
+  const send = (name, origin = url) => fetch(`${url}/api/files/upload?${new URLSearchParams({ name })}`, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/octet-stream' }, body: contents,
+  });
+  assert.equal((await send('../fora.3mf')).status, 400);
+  assert.equal((await send('teste.3mf', 'https://example.test')).status, 403);
+  assert.equal((await send('ja-enviado.3mf')).status, 409);
+  state = 'printing';
+  assert.equal((await send('peça.3mf')).status, 409);
+  assert.equal(upload, undefined);
+  state = 'ready';
+  assert.equal((await send('peça.3mf')).status, 200);
+  const boundary = upload.headers['content-type'].split('boundary=')[1];
+  assert.equal(upload.headers.serialnumber, 'serie');
+  assert.equal(upload.headers.checkcode, 'teste');
+  assert.equal(upload.headers.printnow, 'false');
+  assert.equal(upload.headers.filesize, String(contents.length));
+  assert.equal(upload.headers['content-length'], String(upload.body.length));
+  assert.match(upload.body.toString(), /name="gcodeFile"; filename="peça\.3mf"/);
+  const delimiter = upload.body.indexOf(Buffer.from('\r\n\r\n')) + 4;
+  assert.deepEqual(upload.body.subarray(delimiter, delimiter + contents.length), contents);
+  assert.equal(upload.body.subarray(delimiter + contents.length).toString(), `\r\n--${boundary}--\r\n`);
+});
+
+test('liga os controles LAN ao painel e disponibiliza a malha mesmo com SSH desligado', async (t) => {
+  let state = 'ready';
+  let received;
+  const printer = createServer(async (req, res) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
+    if (req.url === '/control') received = body.payload;
+    res.end(JSON.stringify({ code: 0, detail: { status: state, firmwareVersion: '1.2.1', printFileName: '' } }));
+  }).listen(0, '127.0.0.1');
+  t.after(() => printer.close());
+  await once(printer, 'listening');
+  const app = dashboard({ origin: `http://127.0.0.1:${printer.address().port}`, serialNumber: 'serie', checkCode: 'teste' })
+    .listen(0, '127.0.0.1');
+  t.after(() => app.close());
+  await once(app, 'listening');
+  const url = `http://127.0.0.1:${app.address().port}`;
+  const read = async path => (await fetch(`${url}${path}`)).json();
+  const post = (path, body) => fetch(`${url}${path}`, {
+    method: 'POST', headers: { Origin: url, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await read('/api/tools/ssh/status')).enabled, false);
+  assert.deepEqual((await read('/api/tools/mesh')).snapshots, []);
+  assert.deepEqual((await read('/api/panel')).toolPages, { mesh: false, ssh: false });
+  const points = [[0, 0.20], [-0.1, 0]];
+  const content = JSON.stringify({ name: 'Mesa de teste', min: [5, 10], max: [210, 200], points });
+  assert.equal((await post('/api/tools/mesh', { action: 'importMesh', content })).status, 200);
+  assert.deepEqual((await read('/api/tools/mesh')).snapshots[0].points, points);
+  assert.deepEqual((await read('/api/panel')).toolPages, { mesh: true, ssh: false });
+  assert.equal((await post('/api/tools/lan', { action: 'level', clearArea: true })).status, 200);
+  assert.deepEqual(received, { cmd: 'calibration_cmd', args: { levelingDetection: 'open', vibrationCompensation: 'close' } });
+  assert.equal((await read('/api/status')).calibration.phase, 'accepted');
+  state = 'calibrate_doing';
+  assert.equal((await read('/api/status')).calibration.phase, 'running');
+  state = 'ready';
+  assert.equal((await read('/api/status')).calibration.phase, 'finished');
+});
+
+test('mostra ferramentas configuradas no menu mesmo sem consultar serviços externos', async (t) => {
+  for (const { settings, expected } of [
+    { settings: { moonrakerUrl: 'http://127.0.0.1:7125' }, expected: { mesh: true, ssh: false } },
+    { settings: { origin: 'http://127.0.0.1:8898', sshConfig: { user: 'operator', identityFile: '/keys/printer',
+      knownHostsFile: '/keys/known_hosts' } }, expected: { mesh: true, ssh: true } },
+  ]) {
+    const app = dashboard(settings).listen(0, '127.0.0.1');
+    t.after(() => app.close());
+    await once(app, 'listening');
+    const response = await fetch(`http://127.0.0.1:${app.address().port}/api/panel`);
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).toolPages, expected);
+    const page = await fetch(`http://127.0.0.1:${app.address().port}/controles`);
+    const html = await page.text();
+    assert.match(html, /href="\/controles" aria-current="page"/);
+    assert.match(html, /href="\/mapa-da-mesa"/);
+    assert.equal(html.includes('href="/sistema"'), expected.ssh);
+  }
 });

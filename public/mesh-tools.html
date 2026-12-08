@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mapa da mesa · Flashforge AD5X</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/mesh-tools.css">
+  <script type="module" src="/mesh-tools.js"></script>
+</head>
+<body class="workspace-layout">
+  <!-- workspace-navigation -->
+  <main id="conteudo" class="mesh-page" tabindex="-1">
+    <header class="dashboard-header">
+      <div><h1>Mapa da mesa</h1><p>Alturas medidas e resposta à vibração</p></div>
+      <div class="workspace-header-controls">
+        <p id="connection" role="status">Carregando fontes…</p>
+        <button id="mesh-refresh" type="button" class="secondary-button">Atualizar fontes</button>
+      </div>
+    </header>
+
+    <div class="mesh-layout">
+      <section aria-labelledby="mesh-map-heading">
+        <h2 id="mesh-map-heading">Altura da mesa</h2>
+        <p id="mesh-empty">Aguardando uma leitura com as alturas da mesa.</p>
+        <div id="mesh-view" hidden>
+          <div class="mesh-fields">
+            <label class="print-field">Malha <select id="mesh-current"></select></label>
+            <label class="print-field">Comparar com <select id="mesh-reference"></select></label>
+          </div>
+          <p id="mesh-comparison-note" class="panel-note" role="status"></p>
+          <div id="mesh-maps" class="mesh-maps"></div>
+        </div>
+      </section>
+
+      <section id="mesh-direct" aria-labelledby="mesh-source-heading" hidden>
+        <h2 id="mesh-source-heading">Ler direto da impressora</h2>
+        <p id="mesh-direct-state" class="panel-note" role="status">Consultando as fontes configuradas…</p>
+        <div id="mesh-ssh" class="mesh-source-group" hidden>
+          <button id="mesh-sync" type="button" class="secondary-button">Ler malha via SSH</button>
+        </div>
+        <form id="mesh-moonraker-source" class="mesh-source-group" hidden>
+          <label class="print-field">Malha do Klipper <select id="mesh-moonraker-selection"></select></label>
+          <button type="submit" class="secondary-button">Guardar leitura no histórico</button>
+        </form>
+        <p id="mesh-message" class="panel-note" role="status"></p>
+      </section>
+    </div>
+
+    <div class="mesh-layout">
+      <section id="shaper-chart" aria-labelledby="shaper-heading" hidden>
+        <div class="section-heading">
+          <h2 id="shaper-heading">Espectro de vibração</h2>
+          <label class="print-field mesh-inline-field">Exibir eixo <select id="shaper-display" disabled></select></label>
+        </div>
+        <div>
+          <div class="mesh-fields">
+            <label class="print-field">Série PSD <select id="shaper-series"></select></label>
+            <div id="shaper-peak" class="mesh-peak"></div>
+          </div>
+          <div id="shaper-plot" class="shaper-plot"></div>
+          <p id="shaper-origin" class="panel-note"></p>
+        </div>
+      </section>
+
+      <section id="shaper-ssh" aria-labelledby="shaper-source-heading" hidden>
+        <h2 id="shaper-source-heading">Ler vibração via SSH</h2>
+        <div class="mesh-source-group mesh-buttons">
+          <button id="shaper-sync-x" type="button" class="secondary-button" hidden>Ler eixo X via SSH</button>
+          <button id="shaper-sync-y" type="button" class="secondary-button" hidden>Ler eixo Y via SSH</button>
+        </div>
+        <p id="shaper-message" class="panel-note" role="status"></p>
+      </section>
+    </div>
+
+    <section id="moonraker-controls" aria-labelledby="macro-heading" hidden>
+      <h2 id="macro-heading">Calibrações Z-Mod</h2>
+      <p id="macro-state" class="panel-note">Consultando o Moonraker…</p>
+      <form id="macro-form" hidden>
+        <div class="mesh-fields mesh-macro-fields">
+          <label class="print-field">Operação <select id="macro-selection" required></select></label>
+          <label class="print-field" id="macro-nozzle-field" hidden>Temperatura do bico (°C)
+            <input id="macro-nozzle" type="number" min="150" max="265" step="1" value="230" required disabled>
+          </label>
+          <label class="print-field" id="macro-bed-field" hidden>Temperatura da mesa (°C)
+            <input id="macro-bed" type="number" min="30" max="100" step="1" value="60" required disabled>
+          </label>
+          <label class="print-field" id="macro-fan-field" hidden>Ventoinha da peça (%)
+            <input id="macro-fan" type="number" min="0" max="100" step="1" value="100" required disabled>
+          </label>
+          <label class="print-field" id="macro-axis-field" hidden>Eixos
+            <select id="macro-axis" disabled><option value="both">X e Y</option><option value="x">X</option><option value="y">Y</option></select>
+          </label>
+          <label class="print-field" id="macro-profile-field" hidden>Perfil do Klipper <select id="macro-profile" required disabled></select></label>
+          <label class="print-field" id="macro-new-profile-field" hidden>Nome do novo perfil
+            <input id="macro-new-profile" type="text" pattern="[A-Za-z0-9_\-]{1,40}" maxlength="40" required disabled>
+          </label>
+        </div>
+        <p id="macro-description" class="panel-note"></p>
+        <button id="macro-run" type="submit" disabled>Revisar operação</button>
+      </form>
+      <p id="macro-message" class="panel-note" role="status"></p>
+    </section>
+
+    <dialog id="macro-confirm" aria-labelledby="macro-confirm-title" aria-describedby="macro-confirm-note">
+      <form method="dialog">
+        <h2 id="macro-confirm-title"></h2>
+        <p id="macro-confirm-note"></p>
+        <div class="print-actions">
+          <button class="secondary-button" value="back" autofocus>Voltar</button>
+          <button value="confirm">Confirmar na AD5X</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

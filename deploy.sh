@@ -11,6 +11,12 @@ if [[ ! -r "$env_file" ]]; then
     exit 1
 fi
 
+ssh_mount=()
+ssh_dir="$(dirname "$env_file")/ssh"
+if [[ -d "$ssh_dir" ]]; then
+    ssh_mount=(--mount "type=bind,source=$(realpath "$ssh_dir"),target=/run/ad5x-ssh,readonly")
+fi
+
 exec 9>"$(dirname "$env_file")/.ad5x-dashboard-deploy.lock"
 if ! flock -n 9; then
     printf 'Já há uma atualização do painel em andamento.\n' >&2
@@ -50,7 +56,7 @@ restore_previous() {
 }
 
 if ! sudo docker run -d --name "$container" --restart unless-stopped \
-    --env-file "$env_file" -v ad5x-dashboard-data:/app/data -p 8080:8080 "$image" >/dev/null 2>&1; then
+    --env-file "$env_file" -v ad5x-dashboard-data:/app/data "${ssh_mount[@]}" -p 8080:8080 "$image" >/dev/null 2>&1; then
     printf 'Não foi possível criar o novo contêiner. Confira a porta 8080 e o arquivo de configuração.\n' >&2
     restore_previous
     exit 1

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Controles LAN · Flashforge AD5X</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/lan-tools.css">
+  <script type="module" src="/lan-tools.js"></script>
+</head>
+<body class="workspace-layout">
+  <!-- workspace-navigation -->
+  <main id="conteudo" class="lan-dashboard" tabindex="-1">
+    <header class="dashboard-header">
+      <div><h1>Controles LAN</h1><p id="lan-device">Flashforge AD5X</p></div>
+      <div class="workspace-header-controls">
+        <p id="connection" role="status">Consultando a impressora…</p>
+        <button id="lan-refresh" type="button" class="secondary-button">Atualizar estado</button>
+      </div>
+    </header>
+    <dl class="lan-readings" aria-label="Leituras da impressora">
+      <div class="lan-nozzle-reading"><dt>Bico</dt><dd id="lan-nozzle">—</dd><small id="lan-nozzle-target"></small></div>
+      <div class="lan-bed-reading"><dt>Mesa</dt><dd id="lan-bed">—</dd><small id="lan-bed-target"></small></div>
+      <div><dt>Firmware</dt><dd id="lan-firmware">—</dd></div>
+      <div><dt>Arquivo</dt><dd id="lan-file">—</dd></div>
+    </dl>
+    <p id="lan-activity" class="calibration-activity" role="status" hidden></p>
+
+    <div class="lan-grid">
+      <section aria-labelledby="lan-calibration-heading">
+        <h2 id="lan-calibration-heading">Mesa e calibração</h2>
+        <p class="panel-note lan-ready-note" id="lan-calibration-note" hidden>Aguarde a AD5X ficar pronta para calibrar.</p>
+        <ul class="work-list maintenance-controls">
+          <li>
+            <div><strong>Nivelamento</strong><p>Mede a superfície da mesa.</p></div>
+            <button type="button" data-lan-action="level" class="secondary-button" disabled>Nivelar mesa</button>
+          </li>
+          <li>
+            <div><strong>Vibração</strong><p>Calibra a compensação de vibração.</p></div>
+            <button type="button" data-lan-action="vibration" class="secondary-button" disabled>Calibrar vibração</button>
+          </li>
+          <li id="lan-clear-plate" hidden>
+            <div><strong>Mesa livre</strong><p>Após retirar a peça de um trabalho concluído ou cancelado.</p></div>
+            <button type="button" data-lan-action="clear-plate" class="secondary-button" disabled>Confirmar mesa livre</button>
+          </li>
+        </ul>
+        <p class="panel-note lan-message" id="lan-calibration-message" role="status"></p>
+      </section>
+
+      <section aria-labelledby="lan-motion-heading">
+        <h2 id="lan-motion-heading">Movimento dos eixos</h2>
+        <p class="panel-note" id="lan-jog-note">Use após referenciar os eixos. O painel confere a posição pela porta TCP 8899.</p>
+        <div class="lan-jog">
+          <label class="print-field">Passo X/Y
+            <select id="lan-xy-step"><option value="1">1 mm</option><option value="5">5 mm</option></select>
+          </label>
+          <label class="print-field">Passo Z
+            <select id="lan-z-step"><option value="0.1">0,1 mm</option><option value="1">1 mm</option></select>
+          </label>
+          <div class="lan-axis" role="group" aria-label="Mover eixo X">
+            <span>Eixo X</span>
+            <button type="button" data-lan-action="jog" data-axis="x" data-direction="-1" class="secondary-button" disabled aria-label="Mover X negativo">X−</button>
+            <button type="button" data-lan-action="jog" data-axis="x" data-direction="1" class="secondary-button" disabled aria-label="Mover X positivo">X+</button>
+          </div>
+          <div class="lan-axis" role="group" aria-label="Mover eixo Y">
+            <span>Eixo Y</span>
+            <button type="button" data-lan-action="jog" data-axis="y" data-direction="-1" class="secondary-button" disabled aria-label="Mover Y negativo">Y−</button>
+            <button type="button" data-lan-action="jog" data-axis="y" data-direction="1" class="secondary-button" disabled aria-label="Mover Y positivo">Y+</button>
+          </div>
+          <div class="lan-axis" role="group" aria-label="Mover eixo Z">
+            <span>Eixo Z</span>
+            <button type="button" data-lan-action="jog" data-axis="z" data-direction="-1" class="secondary-button" disabled aria-label="Mover Z negativo">Z−</button>
+            <button type="button" data-lan-action="jog" data-axis="z" data-direction="1" class="secondary-button" disabled aria-label="Mover Z positivo">Z+</button>
+          </div>
+        </div>
+        <p class="panel-note lan-message" id="lan-motion-message" role="status"></p>
+      </section>
+
+      <section class="lan-ifs" aria-labelledby="lan-ifs-heading">
+        <div class="section-heading"><h2 id="lan-ifs-heading">Estação de filamentos IFS</h2><p id="lan-station" role="status">Aguardando leitura…</p></div>
+        <ul id="lan-slots" class="lan-slots" aria-label="Slots do IFS"></ul>
+        <form id="lan-ifs-form">
+          <div class="lan-ifs-fields">
+            <label class="print-field">Slot
+              <select id="lan-slot" required disabled><option value="">Sem leitura</option></select>
+            </label>
+            <label class="print-field">Material
+              <input id="lan-material" list="lan-materials" placeholder="Ex.: PLA" type="text" maxlength="30" required disabled>
+              <datalist id="lan-materials">
+                <option value="PLA"><option value="PLA-CF"><option value="PETG"><option value="PETG-CF"><option value="SILK">
+                <option value="TPU"><option value="ABS"><option value="PA-CF"><option value="PAHT-CF"><option value="PC">
+              </datalist>
+            </label>
+            <label class="print-field">Cor
+              <input id="lan-color" type="color" value="#ffffff" required disabled>
+            </label>
+          </div>
+          <div class="work-actions">
+            <button type="submit" data-lan-action="ifs-config" disabled>Salvar no IFS</button>
+            <button type="button" data-lan-action="ifs-load" class="secondary-button" disabled>Carregar</button>
+            <button type="button" data-lan-action="ifs-unload" class="secondary-button" disabled>Descarregar</button>
+          </div>
+        </form>
+        <p id="lan-ifs-note" class="panel-note">Para descarregar, selecione o slot ativo e aqueça o bico.</p>
+        <p class="panel-note lan-message" id="lan-ifs-message" role="status"></p>
+      </section>
+
+      <section aria-labelledby="lan-temperature-heading">
+        <h2 id="lan-temperature-heading">Aquecimento</h2>
+        <p class="panel-note">Define a temperatura do bico ou da mesa com a AD5X ociosa.</p>
+        <form id="lan-temperature-form">
+          <div class="lan-z-tools">
+            <label class="print-field">Aquecedor
+              <select id="lan-heater"><option value="nozzle">Bico</option><option value="bed">Mesa</option></select>
+            </label>
+            <label class="print-field">Temperatura (°C)
+              <input id="lan-temperature" type="number" min="1" max="265" placeholder="1–265" required disabled>
+            </label>
+          </div>
+          <div class="work-actions">
+            <button type="submit" data-lan-action="set-temperature" disabled>Aquecer</button>
+            <button type="button" data-lan-action="set-temperature" data-off class="secondary-button" disabled>Desligar aquecedor</button>
+          </div>
+        </form>
+        <p class="panel-note lan-message" id="lan-temperature-message" role="status"></p>
+      </section>
+
+      <section aria-labelledby="lan-extrusion-heading">
+        <h2 id="lan-extrusion-heading">Extrusão manual</h2>
+        <p class="panel-note" id="lan-hot-note">Aqueça o bico até a temperatura adequada ao material.</p>
+        <label class="print-field lan-short-field">Comprimento
+          <select id="lan-extrude-step"><option value="5">5 mm</option><option value="10">10 mm</option></select>
+        </label>
+        <div class="work-actions">
+          <button type="button" data-lan-action="extrude" data-direction="1" class="secondary-button" disabled>Extrudar</button>
+          <button type="button" data-lan-action="extrude" data-direction="-1" class="secondary-button" disabled>Retrair</button>
+        </div>
+        <p class="panel-note lan-message" id="lan-extrusion-message" role="status"></p>
+      </section>
+
+      <section id="lan-z-section" aria-labelledby="lan-z-heading" hidden>
+        <h2 id="lan-z-heading">Ajuste fino de Z</h2>
+        <p class="panel-note">Durante a impressão, ajuste o deslocamento informado pela AD5X.</p>
+        <div class="lan-z-tools">
+          <div class="lan-value"><span>Deslocamento atual</span><strong id="lan-offset">—</strong></div>
+          <label class="print-field">Passo
+            <select id="lan-trim-step"><option value="0.01">0,01 mm</option><option value="0.05">0,05 mm</option></select>
+          </label>
+        </div>
+        <div class="work-actions">
+          <button type="button" data-lan-action="z-trim" data-direction="-1" class="secondary-button" disabled>Diminuir Z</button>
+          <button type="button" data-lan-action="z-trim" data-direction="1" class="secondary-button" disabled>Aumentar Z</button>
+        </div>
+        <p class="panel-note lan-message" id="lan-z-message" role="status"></p>
+      </section>
+
+      <section id="lan-shutdown-section" aria-labelledby="lan-shutdown-heading" hidden>
+        <h2 id="lan-shutdown-heading">Desligamento após impressão</h2>
+        <p class="panel-note" id="lan-shutdown-note">Aguardando leitura do temporizador.</p>
+        <form id="lan-shutdown-form">
+          <label class="print-field lan-short-field">Minutos após concluir
+            <input id="lan-minutes" type="number" min="1" max="120" value="30" required>
+          </label>
+          <div class="work-actions">
+            <button type="submit" data-lan-action="shutdown" disabled>Aplicar temporizador</button>
+            <button type="button" data-lan-action="shutdown" data-off class="secondary-button" disabled>Desativar temporizador</button>
+          </div>
+        </form>
+        <p class="panel-note lan-message" id="lan-shutdown-message" role="status"></p>
+      </section>
+    </div>
+
+    <dialog id="lan-confirm" aria-labelledby="lan-confirm-title" aria-describedby="lan-confirm-description">
+      <form id="lan-confirm-form" method="dialog">
+        <h2 id="lan-confirm-title">Confirmar operação</h2>
+        <p id="lan-confirm-description"></p>
+        <fieldset class="print-options">
+          <legend>Verificação na impressora</legend>
+          <label><input id="lan-confirm-clear" type="checkbox" required> <span id="lan-confirm-clear-text"></span></label>
+          <label id="lan-confirm-homed-row" hidden><input id="lan-confirm-homed" type="checkbox"> Os eixos já foram referenciados na AD5X.</label>
+          <label id="lan-confirm-hot-row" hidden><input id="lan-confirm-hot" type="checkbox"> Posso acompanhar a operação no bico e manter as mãos afastadas.</label>
+        </fieldset>
+        <div class="print-actions">
+          <button type="button" id="lan-confirm-cancel" class="secondary-button" autofocus>Voltar</button>
+          <button type="submit">Confirmar operação</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

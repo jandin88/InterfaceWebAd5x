@@ -4,16 +4,61 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { observeJob, panelStore, planFilament, registerFilamentPlan } from './panel-state.mjs';
+import { uploadLimit, uploadPrintFile, validPrintFileName } from './lan-upload.mjs';
+import { createLanTools } from './lan-tools.mjs';
+import { createSshTools } from './ssh-tools.mjs';
+import { createMeshTools } from './mesh-tools.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/manutencao', ['maintenance.html', 'text/html']],
+  ['/controles', ['lan-tools.html', 'text/html']],
+  ['/mapa-da-mesa', ['mesh-tools.html', 'text/html']],
+  ['/sistema', ['ssh-tools.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
+  ['/appearance-palette.js', ['appearance-palette.js', 'text/javascript']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/maintenance.js', ['maintenance.js', 'text/javascript']],
   ['/printer-state.js', ['printer-state.js', 'text/javascript']],
   ['/print-cost.mjs', ['print-cost.mjs', 'text/javascript']],
+  ['/lan-tools.js', ['lan-tools.js', 'text/javascript']],
+  ['/lan-tools.css', ['lan-tools.css', 'text/css']],
+  ['/mesh-tools.js', ['mesh-tools.js', 'text/javascript']],
+  ['/mesh-tools.css', ['mesh-tools.css', 'text/css']],
+  ['/ssh-tools.js', ['ssh-tools.js', 'text/javascript']],
+  ['/ssh-tools.css', ['ssh-tools.css', 'text/css']],
 ]);
+
+function workspaceNavigation(path, { mesh, ssh }) {
+  const link = (href, icon, label) => `<a href="${href}"${path === href ? ' aria-current="page"' : ''}>
+            <span class="nav-icon" data-icon="${icon}" aria-hidden="true"></span>${label}</a>`;
+  return `
+  <a class="skip-link" href="#conteudo">Ir para o conteúdo</a>
+  <aside class="workspace-sidebar">
+    <a class="workspace-brand" href="/" aria-label="Flashforge AD5X, início">
+      <span class="workspace-mark" aria-hidden="true"></span>
+      <span><small>Flashforge</small><strong>AD5X</strong></span>
+    </a>
+    <nav class="workspace-nav" aria-label="Navegação do painel">
+      <div class="nav-group">
+        <span class="nav-label">Produção</span>
+        ${link('/', 'overview', 'Visão geral')}
+        ${link('/#file-panel', 'files', 'Arquivos')}
+        ${link('/#filament-panel', 'spool', 'Filamentos')}
+        ${link('/#queue-panel', 'queue', 'Fila')}
+        ${link('/#history-panel', 'history', 'Histórico')}
+      </div>
+      <div class="nav-group">
+        <span class="nav-label">Impressora</span>
+        ${link('/manutencao', 'settings', 'Manutenção')}
+        ${link('/controles', 'controls', 'Controles LAN')}
+        ${mesh ? link('/mapa-da-mesa', 'mesh', 'Mapa da mesa') : ''}
+        ${ssh ? link('/sistema', 'system', 'Sistema SSH') : ''}
+      </div>
+    </nav>
+  </aside>`;
+}
+
 const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const string = value => typeof value === 'string' ? value : '';
 const validColor = value => /^#[\da-f]{6}$/i.test(value);
@@ -84,7 +129,8 @@ function status(detail) {
   };
 }
 
-export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs = 5000 }) {
+export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs, sshConfig = {}, moonrakerUrl, moonrakerKey,
+  allowShutdown = false }) {
   const pending = new Map();
   const store = panelStore(stateFile);
   let starting = false;
@@ -96,6 +142,7 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
   const homePending = () => homing || Date.now() - lastHome < 5000;
   const printPending = () => starting || Date.now() - lastStart < 10000;
   let historyUnavailable = false;
+  let uploading = false;
   function printerRequest(path, fields, timeout = 4500) {
     return fetch(new URL(path, origin), {
       ...(fields ? {
@@ -136,8 +183,10 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
         }
         const data = await response.json();
         if (path === '/detail' && data?.code === 0 && typeof data.detail?.status === 'string') {
+          const printer = status(data.detail);
+          lanTools.observe({ printer, detail: data.detail });
           try {
-            await store.update(state => observeJob(state, status(data.detail)));
+            await store.update(state => observeJob(state, printer));
             historyUnavailable = false;
           } catch {
             if (!historyUnavailable) console.error('Não foi possível salvar o histórico do painel AD5X.');
@@ -148,6 +197,42 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
       })().finally(() => pending.delete(path)));
     }
     return pending.get(path);
+  }
+
+  async function readPrinter() {
+    const { code, detail } = await query('/detail');
+    if (code !== 0 || typeof detail?.status !== 'string') throw new Error('Estado da impressora indisponível.');
+    return { printer: status(detail), detail };
+  }
+
+  async function canMutate(excluded) {
+    if (printPending() || homePending() || toolsBusy(excluded)) return false;
+    if (excluded === 'mesh' && !origin) return Boolean(moonrakerUrl);
+    try {
+      const { printer } = await readPrinter();
+      return readyStates.has(printer.state) && !printer.error && !printPending() && !homePending() && !toolsBusy(excluded);
+    } catch {
+      return false;
+    }
+  }
+
+  const printerHost = URL.parse(origin ?? '')?.hostname;
+  const lanTools = createLanTools({ readPrinter, control, printerHost, allowShutdown,
+    canBegin: () => !printPending() && !homePending() && !toolsBusy('lan') });
+  const sshTools = createSshTools({ ...sshConfig, host: printerHost,
+    canRead: () => true, canMutate: () => canMutate('ssh') });
+  sshTools.shaperAxes = ['x', 'y'].filter(axis => sshConfig[axis === 'x' ? 'shaperXPath' : 'shaperYPath']);
+  const meshTools = createMeshTools({ store, ssh: sshTools, moonrakerUrl, moonrakerKey,
+    canRead: () => true, canMutate: () => canMutate('mesh') });
+
+  function toolPageAvailability(savedCalibration) {
+    return { ssh: sshTools.enabled, mesh: meshTools.remoteConfigured
+      || Boolean(savedCalibration?.snapshots?.length || savedCalibration?.shaper?.x || savedCalibration?.shaper?.y) };
+  }
+
+  function toolsBusy(excluded) {
+    return uploading || (excluded !== 'lan' && lanTools.busy()) || (excluded !== 'ssh' && sshTools.busy?.())
+      || (excluded !== 'mesh' && meshTools.busy());
   }
 
   async function diagnose() {
@@ -205,14 +290,25 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
     return checks;
   }
 
-  async function handleCommand(req, send, command) {
-    if (!origin) return send(503, { error: 'Preencha AD5X_HOST com o IP da impressora.' });
-    if (!serialNumber || !checkCode) return send(503, { error: 'Configure as credenciais da impressora.' });
+  function printerConfigured(send) {
+    if (!origin) { send(503, { error: 'Preencha AD5X_HOST com o IP da impressora.' }); return false; }
+    if (!serialNumber || !checkCode) { send(503, { error: 'Configure as credenciais da impressora.' }); return false; }
+    return true;
+  }
+
+  function sameOrigin(req, send) {
     const { origin: requestOrigin, host, 'sec-fetch-site': fetchSite } = req.headers;
     if (!host || (requestOrigin !== `http://${host}` && requestOrigin !== `https://${host}`)
       || (fetchSite && fetchSite !== 'same-origin')) {
-      return send(403, { error: 'Abra o painel para enviar o comando.' });
+      send(403, { error: 'Abra o painel para enviar o comando.' });
+      return false;
     }
+    return true;
+  }
+
+  async function handleCommand(req, send, command, { limit = 4096, needsPrinter = true } = {}) {
+    if (needsPrinter && !printerConfigured(send)) return;
+    if (!sameOrigin(req, send)) return;
     if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       return send(415, { error: 'Envie a seleção em JSON.' });
     }
@@ -222,7 +318,7 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
       req.setEncoding('utf8');
       for await (const chunk of req.iterator({ destroyOnReturn: false })) {
         body += chunk;
-        if (body.length > 4096) {
+        if (body.length > limit) {
           req.resume();
           return send(413, { error: 'Seleção muito grande.' });
         }
@@ -236,6 +332,37 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
       return await command(selection, send);
     } catch {
       return send(500, { error: 'Não foi possível acessar os dados salvos do painel.' });
+    }
+  }
+
+  async function handleUpload(req, res, url, send) {
+    if (!printerConfigured(send) || !sameOrigin(req, send)) return;
+    if (req.headers['content-type'] !== 'application/octet-stream') return send(415, { error: 'Envie o arquivo pelo formulário do painel.' });
+    const name = url.searchParams.get('name');
+    if (!validPrintFileName(name)) return send(400, { error: 'Use um nome válido com extensão .3mf, .gcode ou .gx.' });
+    const size = Number(req.headers['content-length']);
+    if (!Number.isSafeInteger(size) || size < 1) return send(411, { error: 'O tamanho do arquivo precisa ser informado.' });
+    if (size > uploadLimit) return send(413, { error: 'O tamanho máximo do arquivo é 250 MB.' });
+    if (printPending() || homePending() || toolsBusy()) return send(409, { error: 'Aguarde a operação atual da AD5X.' });
+
+    uploading = true;
+    const disconnected = new AbortController();
+    res.once('close', () => { if (!res.writableFinished) disconnected.abort(); });
+    try {
+      const { printer } = await readPrinter();
+      if (!readyStates.has(printer.state) || printer.error) return send(409, { error: 'A impressora precisa estar pronta e sem erro para receber um arquivo.' });
+      const files = listFiles(await query('/gcodeList'));
+      if (files.some(file => file.name.toLowerCase() === name.toLowerCase())) {
+        return send(409, { error: 'Já há um arquivo com esse nome na AD5X. Renomeie a sua cópia para enviar.' });
+      }
+      const result = await uploadPrintFile({ origin, serialNumber, checkCode, name, size,
+        source: req.iterator({ destroyOnReturn: false }), signal: AbortSignal.any([disconnected.signal, AbortSignal.timeout(300000)]) });
+      if (result !== 0) return send(409, { error: `A AD5X recusou o arquivo (código ${result}).` });
+      return send(200, { ok: true, file: name });
+    } catch {
+      if (!res.destroyed) return send(502, { error: 'Envio sem confirmação. Confira os arquivos na AD5X antes de tentar novamente.' });
+    } finally {
+      uploading = false;
     }
   }
 
@@ -365,7 +492,7 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
     const moving = action === 'home';
     if (moving && clearArea !== true) return send(400, { error: 'Confirme que a mesa e a área de movimento estão livres.' });
     if (!moving && typeof on !== 'boolean') return send(400, { error: 'Informe se deseja ligar ou desligar a luz.' });
-    if (moving && (homePending() || printPending())) return send(409, { error: 'Aguarde a operação em andamento na AD5X.' });
+    if (moving && (homePending() || printPending() || toolsBusy())) return send(409, { error: 'Aguarde a operação em andamento na AD5X.' });
     if (moving) homing = true;
     let sent = false;
     try {
@@ -393,7 +520,7 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
   }
 
   async function startPrint(selection, send) {
-    if (printPending() || homePending()) return send(409, { error: 'Aguarde a operação em andamento na AD5X.' });
+    if (printPending() || homePending() || toolsBusy()) return send(409, { error: 'Aguarde a operação em andamento na AD5X.' });
     const { fileName, mappings, leveling = true, flow = false, queueId } = selection;
     if (typeof leveling !== 'boolean' || typeof flow !== 'boolean') return send(400, { error: 'Selecione as opções de preparação.' });
     if (typeof fileName !== 'string' || !Array.isArray(mappings) || mappings.length < 1 || mappings.length > 4) {
@@ -476,6 +603,7 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
     ['/api/print', startPrint], ['/api/adjust', adjustPrint], ['/api/job', jobCommand],
     ['/api/cancel', (selection, send) => jobCommand(selection, send, true)],
     ['/api/queue', changeQueue], ['/api/stock', changeStock], ['/api/maintenance', maintenance],
+    ['/api/tools/lan', lanTools.command], ['/api/tools/ssh', sshTools.command], ['/api/tools/mesh', meshTools.command],
   ]);
   const app = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -486,21 +614,43 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
       res.end(JSON.stringify(data));
     };
     const path = req.url.split('?')[0];
-    const command = commands.get(path);
-    const method = command ? 'POST' : 'GET';
+    const meshStatus = path === '/api/tools/mesh' && req.method === 'GET';
+    const command = meshStatus ? undefined : commands.get(path);
+    const upload = path === '/api/files/upload';
+    const method = command || upload ? 'POST' : 'GET';
     if (req.method !== method) {
-      res.setHeader('Allow', method);
+      res.setHeader('Allow', path === '/api/tools/mesh' ? 'GET, POST' : method);
       return send(405, { error: 'Método não permitido.' });
     }
-    if (command) return handleCommand(req, send, command);
+    const url = URL.parse(req.url, 'http://localhost');
+    if (!url) return send(400, { error: 'Endereço inválido.' });
+    if (upload) return handleUpload(req, res, url, send);
+    if (command) return handleCommand(req, send, command, path === '/api/tools/mesh'
+      ? { limit: 2 * 1024 * 1024, needsPrinter: false } : {});
     if (path === '/healthz') return send(200, { ok: true });
     if (path === '/api/diagnostics') return send(200, await diagnose());
+    if (path === '/api/tools/lan-status' || path === '/api/tools/mesh' || path.startsWith('/api/tools/ssh/')) {
+      try {
+        if (path === '/api/tools/lan-status') {
+          if (!printerConfigured(send)) return;
+          return send(200, await lanTools.status());
+        }
+        if (path === '/api/tools/mesh') return send(200, await meshTools.status());
+        if (path === '/api/tools/ssh/status') return send(200, await sshTools.status());
+        return await sshTools.handleGet(url, res, send);
+      } catch {
+        if (!res.headersSent) return send(502, { error: 'Não foi possível consultar a ferramenta com a configuração atual.' });
+        res.destroy();
+        return;
+      }
+    }
     if (path === '/api/panel') {
       try {
-        const { queue, stock, history, active, preparation = defaultPreparation,
+        const { queue, stock, history, active, preparation = defaultPreparation, meshTools: savedCalibration,
           filamentPriceCentsPerKg = defaultFilamentPriceCentsPerKg, energy = defaultEnergy } = await store.read();
         const jobs = active ? [{ ...active, filamentPlan: undefined }, ...history] : history;
-        return send(200, { queue, stock, history: jobs, preparation, filamentPriceCentsPerKg, energy });
+        const toolPages = toolPageAvailability(savedCalibration);
+        return send(200, { queue, stock, history: jobs, preparation, filamentPriceCentsPerKg, energy, toolPages });
       } catch {
         return send(500, { error: 'Não foi possível acessar os dados salvos do painel.' });
       }
@@ -509,8 +659,14 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
     if (asset) {
       try {
         const data = await readFile(new URL(`./public/${asset[0]}`, import.meta.url));
+        let body = data;
+        if (asset[1] === 'text/html') {
+          const state = await store.read().catch(() => undefined);
+          body = data.toString('utf8').replace('<!-- workspace-navigation -->',
+            workspaceNavigation(path, toolPageAvailability(state?.meshTools)));
+        }
         res.writeHead(200, { 'Content-Type': `${asset[1]}; charset=utf-8` });
-        return res.end(data);
+        return res.end(body);
       } catch {
         return send(500, { error: 'Arquivo do painel indisponível.' });
       }
@@ -551,7 +707,8 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
       if (readingStatus) {
         if (typeof data.detail?.status !== 'string') throw new Error('Status indisponível');
         const printer = status(data.detail);
-        return send(200, { ...printer, canHome: printer.canHome && !homePending() && !printPending() });
+        return send(200, { ...printer, canHome: printer.canHome && !homePending() && !printPending() && !toolsBusy(),
+          calibration: lanTools.snapshot?.().activity ?? null });
       }
       return send(200, listFiles(data));
     } catch {
@@ -561,11 +718,20 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
   if (stateFile && origin && serialNumber && checkCode) {
     let timer;
     let monitoring;
+    let failures = 0;
     app.on('listening', () => {
       monitoring = true;
       const poll = async () => {
-        await query('/detail').catch(() => {});
-        if (monitoring) timer = setTimeout(poll, pollMs).unref();
+        let interval = 5_000;
+        try {
+          const { printer } = await readPrinter();
+          failures = 0;
+          if (!readyStates.has(printer.state) || toolsBusy()) interval = 2_000;
+        } catch {
+          failures = Math.min(failures + 1, 4);
+          interval = Math.min(5_000 * (2 ** failures), 60_000);
+        }
+        if (monitoring) timer = setTimeout(poll, pollMs ?? interval).unref();
       };
       poll();
     });
@@ -578,10 +744,17 @@ export function dashboard({ origin, serialNumber, checkCode, stateFile, pollMs =
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const { AD5X_HOST, AD5X_SERIAL, AD5X_CHECK_CODE, PANEL_DATA_DIR = 'data' } = process.env;
+  const { AD5X_HOST, AD5X_SERIAL, AD5X_CHECK_CODE, PANEL_DATA_DIR = 'data', AD5X_ALLOW_SHUTDOWN,
+    AD5X_SSH_USER, AD5X_SSH_PORT, AD5X_SSH_IDENTITY, AD5X_SSH_KNOWN_HOSTS, AD5X_SSH_FILES_DIR, AD5X_SSH_USB_DIR,
+    AD5X_SSH_CONFIG_PATH, AD5X_SSH_LOG_PATH, AD5X_SSH_SHAPER_X, AD5X_SSH_SHAPER_Y, AD5X_MOONRAKER_URL, AD5X_MOONRAKER_KEY } = process.env;
   const host = AD5X_HOST?.trim();
   const printerKey = createHash('sha256').update(AD5X_SERIAL || 'default').digest('hex').slice(0, 16);
   dashboard({ origin: host ? `http://${host}:8898` : undefined, serialNumber: AD5X_SERIAL, checkCode: AD5X_CHECK_CODE,
-    stateFile: join(PANEL_DATA_DIR, `${printerKey}.json`) })
+    stateFile: join(PANEL_DATA_DIR, `${printerKey}.json`), allowShutdown: AD5X_ALLOW_SHUTDOWN === '1',
+    sshConfig: { user: AD5X_SSH_USER, port: AD5X_SSH_PORT ? Number(AD5X_SSH_PORT) : undefined,
+      identityFile: AD5X_SSH_IDENTITY, knownHostsFile: AD5X_SSH_KNOWN_HOSTS,
+      filesDir: AD5X_SSH_FILES_DIR, usbDir: AD5X_SSH_USB_DIR, configPath: AD5X_SSH_CONFIG_PATH,
+      logPath: AD5X_SSH_LOG_PATH, shaperXPath: AD5X_SSH_SHAPER_X, shaperYPath: AD5X_SSH_SHAPER_Y },
+    moonrakerUrl: AD5X_MOONRAKER_URL, moonrakerKey: AD5X_MOONRAKER_KEY })
     .listen(8080, '0.0.0.0', () => console.log('Painel AD5X ouvindo na porta 8080.'));
 }

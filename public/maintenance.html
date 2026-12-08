@@ -7,24 +7,21 @@
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/maintenance.js"></script>
 </head>
-<body>
-  <main>
+<body class="workspace-layout">
+  <!-- workspace-navigation -->
+  <main id="conteudo" class="maintenance-page" tabindex="-1">
     <header class="dashboard-header">
       <div><h1>Manutenção</h1><p id="device">Flashforge AD5X</p></div>
-      <button id="refresh" type="button">Atualizar estado</button>
+      <div class="workspace-header-controls">
+        <p id="connection" role="status">Consultando a impressora…</p>
+        <button id="refresh" class="secondary-button" type="button">Atualizar estado</button>
+      </div>
     </header>
-    <div class="dashboard-toolbar">
-      <nav aria-label="Navegação do painel">
-        <a href="/">Voltar ao painel</a>
-        <a href="/manutencao" aria-current="page">Manutenção</a>
-      </nav>
-      <p id="connection" role="status">Consultando a impressora…</p>
-    </div>
     <p id="calibration-activity" class="calibration-activity" role="status" hidden><strong>Calibrando</strong> Acompanhe o andamento na tela da AD5X.</p>
-    <div class="overview maintenance-overview">
+    <div class="overview maintenance-settings">
       <section aria-labelledby="preparation-heading">
         <h2 id="preparation-heading">Padrões de preparação</h2>
-        <p>Defina as opções iniciais de <strong>Preparar impressão</strong>. Você pode ajustá-las para cada trabalho.</p>
+        <p>Usados ao iniciar uma impressão pelo painel.</p>
         <form id="preparation-form">
           <fieldset id="preparation-fields" class="print-options" disabled>
             <legend>Antes de imprimir</legend>
@@ -45,7 +42,7 @@
           <button id="save-price" type="submit" disabled>Salvar preço</button>
         </form>
         <p id="price-message" class="panel-note" role="status"></p>
-        <form id="energy-form">
+        <form id="energy-form" class="maintenance-energy">
           <fieldset id="energy-fields" class="print-options" disabled>
             <legend>Energia elétrica</legend>
             <div class="energy-settings">
@@ -64,14 +61,14 @@
       </section>
     </div>
     <div class="overview maintenance-overview">
-      <section aria-labelledby="control-heading">
+      <section id="maintenance-controls" aria-labelledby="control-heading" hidden>
         <h2 id="control-heading">Controles da impressora</h2>
         <ul class="work-list maintenance-controls">
-          <li>
+          <li id="light-control" hidden>
             <div><strong>Luz da impressora</strong><p id="light-state">Aguardando leitura…</p></div>
             <button id="change-light" type="button" class="secondary-button" disabled>Alterar luz</button>
           </li>
-          <li>
+          <li id="home-control" hidden>
             <div><strong>Posição inicial dos eixos</strong><p id="home-state">Aguardando leitura…</p></div>
             <button id="home-axes" type="button" class="secondary-button" disabled>Retornar eixos</button>
           </li>

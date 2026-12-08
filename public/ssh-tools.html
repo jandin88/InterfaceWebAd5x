@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Sistema · Flashforge AD5X</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/ssh-tools.css">
+  <script type="module" src="/ssh-tools.js"></script>
+</head>
+<body class="workspace-layout">
+  <!-- workspace-navigation -->
+  <main id="conteudo" class="ssh-page" tabindex="-1">
+    <header class="dashboard-header">
+      <div><h1>Sistema SSH</h1><p>Arquivos, armazenamento e diagnóstico</p></div>
+      <div class="workspace-header-controls">
+        <p id="ssh-status" role="status">Consultando a configuração SSH…</p>
+        <button id="refresh-tools" class="secondary-button" type="button">Atualizar</button>
+      </div>
+    </header>
+    <section id="ssh-disabled" aria-labelledby="ssh-disabled-heading" hidden>
+      <h2 id="ssh-disabled-heading">Acesso SSH</h2>
+      <p>Para usar estas ferramentas, configure no servidor o acesso à AD5X com uma chave SSH e a chave de host verificada.</p>
+    </section>
+    <div class="overview maintenance-overview">
+      <section id="ssh-files" aria-labelledby="ssh-files-heading" hidden>
+        <h2 id="ssh-files-heading">Arquivos de impressão</h2>
+        <label id="ssh-scope-field" class="print-field" hidden>Armazenamento
+          <select id="ssh-scope"></select>
+        </label>
+        <p id="ssh-file-operation" class="panel-note" role="status"></p>
+        <p id="ssh-file-status" class="panel-note" role="status"></p>
+        <ul id="ssh-file-list" class="work-list"></ul>
+      </section>
+      <section id="ssh-diagnostics" aria-labelledby="ssh-diagnostics-heading" hidden>
+        <h2 id="ssh-diagnostics-heading">Espaço em disco</h2>
+        <p id="ssh-disk-status" class="panel-note" role="status"></p>
+        <dl id="ssh-disk-list" class="maintenance-readings"></dl>
+      </section>
+    </div>
+    <div class="overview maintenance-overview">
+      <section id="ssh-support" aria-labelledby="ssh-support-heading" hidden>
+        <h2 id="ssh-support-heading">Registro e configuração</h2>
+        <div class="ssh-actions">
+          <button id="read-log" type="button" class="secondary-button" hidden>Consultar registro recente</button>
+          <a id="download-config" class="ssh-link" href="/api/tools/ssh/backup" download hidden>Baixar configuração</a>
+        </div>
+        <p id="ssh-log-status" class="panel-note" role="status"></p>
+        <pre id="ssh-log" class="ssh-log" aria-label="Registro recente da AD5X" tabindex="0" hidden></pre>
+      </section>
+      <section id="ssh-control" aria-labelledby="ssh-control-heading" hidden>
+        <h2 id="ssh-control-heading">Reiniciar a AD5X</h2>
+        <p>Disponível quando a impressora estiver pronta e sem erro.</p>
+        <button id="ssh-reboot" type="button" class="secondary-button">Reiniciar impressora</button>
+        <p id="ssh-control-status" class="panel-note" role="status"></p>
+      </section>
+    </div>
+    <dialog id="ssh-confirm" aria-labelledby="ssh-confirm-heading" aria-describedby="ssh-confirm-instructions">
+      <form id="ssh-form">
+        <h2 id="ssh-confirm-heading"></h2>
+        <p id="ssh-confirm-instructions"></p>
+        <label id="ssh-new-name-field" class="print-field" hidden>Novo nome, incluindo a extensão
+          <input id="ssh-new-name" type="text" autocomplete="off" spellcheck="false" maxlength="255">
+        </label>
+        <label class="print-field">Confirmação
+          <input id="ssh-confirmation" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        </label>
+        <p id="ssh-command-status" class="panel-note" role="status"></p>
+        <div class="print-actions">
+          <button id="ssh-back" type="button" class="secondary-button">Voltar</button>
+          <button id="ssh-submit" type="submit">Confirmar</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

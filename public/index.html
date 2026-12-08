@@ -7,30 +7,23 @@
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
-<body>
-  <main>
+<body class="workspace-layout">
+  <!-- workspace-navigation -->
+  <main id="conteudo" class="production-page" tabindex="-1">
     <header class="dashboard-header">
-      <div><h1>Flashforge AD5X</h1><p id="device">Monitor da impressora</p></div>
-      <div class="header-actions">
-        <button id="diagnostics-open" class="secondary-button" type="button">Testar conexão</button>
-        <button id="appearance-open" class="secondary-button" type="button">Personalizar</button>
-        <button id="refresh" type="button">Atualizar agora</button>
+      <div><h1>Visão geral</h1><p id="device">Flashforge AD5X</p></div>
+      <div class="workspace-header-controls">
+        <p id="connection" role="status">Conectando à impressora…</p>
+        <div class="header-actions">
+          <button id="diagnostics-open" class="secondary-button" type="button">Testar conexão</button>
+          <button id="appearance-open" class="secondary-button" type="button">Personalizar</button>
+          <button id="refresh" type="button">Atualizar</button>
+        </div>
       </div>
     </header>
-    <div class="dashboard-toolbar">
-      <nav aria-label="Seções do painel">
-        <a href="#monitor">Monitor</a>
-        <a href="#filament-panel">Filamentos</a>
-        <a href="#file-panel">Arquivos</a>
-        <a href="#queue-panel">Fila</a>
-        <a href="#history-panel">Histórico</a>
-        <a href="/manutencao">Manutenção</a>
-      </nav>
-      <p id="connection" role="status">Conectando à impressora…</p>
-    </div>
-    <p id="calibration-activity" class="calibration-activity" role="status" hidden><strong>Calibrando</strong> Acompanhe o andamento na tela da AD5X.</p>
-    <div class="overview" id="monitor">
-      <section aria-labelledby="job">
+    <p id="calibration-activity" class="calibration-activity" role="status" hidden><strong id="calibration-title">Calibrando</strong> Acompanhe o andamento na tela da AD5X.</p>
+    <div class="overview production-monitor" id="monitor">
+      <section class="job-panel" aria-labelledby="job">
         <div class="job-heading">
           <div>
             <h2 id="job">Impressão atual</h2>
@@ -43,9 +36,12 @@
         </div>
         <div class="job-content">
           <div class="job-details">
-            <div class="job-line"><strong id="filename">—</strong><strong id="percent">—</strong></div>
-            <progress id="progress" value="0" max="100" aria-label="Progresso da impressão"></progress>
-            <dl><div><dt>Decorrido</dt><dd id="elapsed">—</dd></div><div><dt>Restante</dt><dd id="remaining">—</dd></div><div><dt>Camada</dt><dd id="layers">—</dd></div></dl>
+            <strong id="filename">—</strong>
+            <div class="job-progress">
+              <div class="job-progress-label"><span>Progresso</span><strong id="percent">—</strong></div>
+              <progress id="progress" value="0" max="100" aria-label="Progresso da impressão"></progress>
+            </div>
+            <dl class="job-metrics"><div><dt>Tempo decorrido</dt><dd id="elapsed">—</dd></div><div><dt>Tempo restante</dt><dd id="remaining">—</dd></div><div><dt>Camada</dt><dd id="layers">—</dd></div></dl>
             <p class="finish" id="finish" hidden></p>
             <div id="job-cost" class="print-cost" hidden>
               <span id="job-cost-label">Custo estimado</span>
@@ -53,10 +49,14 @@
               <small id="job-cost-detail"></small>
             </div>
           </div>
-          <img id="job-preview" alt="Prévia do modelo da impressão" hidden>
+          <figure class="job-preview-frame">
+            <figcaption>Prévia da peça</figcaption>
+            <img id="job-preview" alt="Modelo da impressão atual" hidden>
+            <p class="job-preview-empty">Sem prévia disponível</p>
+          </figure>
         </div>
         <p id="job-stop-message" role="status"></p>
-        <details class="print-adjustments">
+        <details id="printing-adjustments" class="print-adjustments" hidden>
           <summary>Ajustes durante a impressão</summary>
           <form id="adjust-form">
             <fieldset id="adjust-fields" disabled>
@@ -79,7 +79,7 @@
               <button type="submit">Aplicar ajuste</button>
             </fieldset>
           </form>
-          <p id="adjust-message" role="status">Disponível durante a impressão.</p>
+          <p id="adjust-message" role="status"></p>
         </details>
       </section>
       <section id="temperature-panel" aria-labelledby="temperature">
@@ -95,11 +95,10 @@
         </div>
       </section>
     </div>
-    <div class="overview overview-secondary">
+    <div class="overview production-materials">
       <section id="filament-panel" aria-labelledby="filaments">
         <h2 id="filaments">Filamentos IFS</h2>
         <ol id="slots" class="slots"></ol>
-        <p class="panel-note">Cadastre o peso restante por canal. O painel desconta o consumo estimado após concluir uma impressão iniciada aqui.</p>
         <p id="ifs-message" role="status"></p>
         <p id="stock-status" role="status"></p>
       </section>
@@ -115,18 +114,28 @@
         </div>
       </section>
     </div>
-    <section id="file-panel" aria-labelledby="recent">
-      <div class="section-heading">
+    <section class="file-panel" id="file-panel" aria-labelledby="recent">
+      <div class="section-heading library-heading">
         <h2 id="recent">Arquivos da impressora</h2>
         <input id="file-search" type="search" placeholder="Buscar arquivo" aria-label="Buscar arquivo pelo nome">
       </div>
-      <p id="files-message" role="status">Carregando…</p>
+      <details class="file-upload">
+        <summary>Enviar arquivo para a AD5X</summary>
+        <form id="file-upload-form">
+          <label class="print-field">Arquivo fatiado (.3mf, .gcode ou .gx)
+            <input id="file-upload-input" type="file" accept=".3mf,.gcode,.gx" required>
+          </label>
+          <button id="file-upload-button" type="submit">Enviar e guardar</button>
+          <progress id="file-upload-progress" max="100" aria-label="Envio do arquivo" hidden></progress>
+        </form>
+        <p id="file-upload-message" class="panel-note" role="status">Depois do envio, selecione os canais do arquivo para iniciar.</p>
+      </details>
+      <p id="files-message" class="panel-note" role="status">Carregando…</p>
       <ul id="files"></ul>
     </section>
-    <div class="overview overview-secondary">
+    <div class="overview production-activity">
       <section id="queue-panel" aria-labelledby="queue-heading">
         <h2 id="queue-heading">Fila de impressão</h2>
-        <p class="panel-note">Adicione arquivos da impressora e prepare cada impressão quando a mesa estiver livre.</p>
         <p id="queue-message" role="status"></p>
         <ol id="queue-items" class="work-list"></ol>
       </section>

@@ -148,7 +148,7 @@ sudo docker inspect --format '{{.Config.Image}}' ad5x-dashboard
 - No servidor, `curl -i http://localhost:8080/healthz` verifica se o painel está rodando. `curl -i http://localhost:8080/api/status` verifica a leitura da impressora. Use a porta externa configurada, caso tenha alterado a 8080.
 - Com **Docker Compose**, use `docker compose logs --tail=50` para consultar logs e `docker compose down` para parar.
 - Com **Docker run**, use `sudo docker logs --tail=50 ad5x-dashboard` para consultar logs e `sudo docker stop ad5x-dashboard` para parar. Para iniciar o mesmo contêiner depois, use `sudo docker start ad5x-dashboard`.
-- Para executar os testes com uma impressora simulada, rode `node --test server.test.mjs` na pasta do projeto.
+- Para executar os testes com impressoras simuladas, rode `node --test` na pasta do projeto.
 
 Se receber `503`, confira se as três chaves da impressora estão preenchidas. Se receber `502`, use **Testar conexão** para distinguir erro de rede de credenciais recusadas. Quando o IP da impressora mudar, atualize `AD5X_HOST` e reinicie o Node ou recrie o contêiner.
 
@@ -157,6 +157,8 @@ Se receber `503`, confira se as três chaves da impressora estão preenchidas. S
 1. Fatie com o perfil da AD5X e escolha **Enviar / Upload** no Orca.
 2. No painel, clique em **Atualizar agora** e abra **Selecionar canais** no arquivo enviado. O botão depende dos dados de filamento retornados pela impressora.
 3. Selecione um canal IFS carregado e compatível para cada filamento. Confira a mesa e clique em **Iniciar impressão**.
+
+Em **Arquivos da impressora → Enviar arquivo para a AD5X**, selecione um `.3mf`, `.gcode` ou `.gx` de até 250 MB. O painel guarda o arquivo quando a impressora está pronta. Depois, você seleciona os canais e inicia em **Preparar impressão**.
 
 ## Fila, acompanhamento e estoque
 
@@ -172,11 +174,37 @@ No Node.js, os dados ficam em `data/` na pasta de execução. Use `PANEL_DATA_DI
 
 Abra **Manutenção** na navegação do painel. Nessa página você pode salvar os padrões de nivelamento automático e calibração de fluxo para o próximo **Preparar impressão**, consultar firmware e temperaturas, controlar a luz quando a API informar seu estado e retornar os eixos à posição inicial. O retorno exige firmware AD5X 1.1.6 ou posterior, mesa e área de movimento livres, e a leitura **Pronta** da impressora. [Comandos LAN da AD5X](https://github.com/Parallel-7/flashforge-api-docs/wiki/AD5X#homingctrl_cmd)
 
-Na tela da AD5X, abra **Configurações → Nivelamento e calibração** para iniciar nivelamento avulso da mesa, compensação de vibração ou calibração de temperatura do bico (PID). O painel mostra **Calibrando** quando a API informa que uma rotina está em andamento. [Manual da AD5X](https://wiki.flashforge.com/resource/pictures/ad5x_picture/ad5x_introduction/ad5x_user_guide_%28cn%2Ben%29.pdf#page=22)
+Em **Controles LAN**, é possível solicitar um nivelamento avulso da mesa ou compensação de vibração, editar material e cor dos canais IFS, carregar ou descarregar filamento e confirmar que a peça foi retirada e a mesa está livre. Com a AD5X ociosa, a tela mostra a temperatura atual e permite ajustar separadamente o bico e a mesa. O painel exibe **Calibrando** quando a impressora indica que a calibração está em andamento. Ajuste Z, movimento dos eixos e extrusão dependem da versão e das leituras disponíveis. O ajuste do temporizador exige compatibilidade verificada e `AD5X_ALLOW_SHUTDOWN=1`. [Comandos LAN](https://github.com/Parallel-7/flashforge-api-docs/wiki/HTTP-REST-API) · [Comandos do IFS](https://github.com/Parallel-7/flashforge-api-docs/wiki/AD5X-IFS-Material-Station)
 
 Em **Manutenção → Custos de impressão**, os valores iniciais são **R$ 70,00/kg** de filamento, **R$ 1,00/kWh** de tarifa e **120 W** de potência média estimada. O painel salva os ajustes no servidor. Os 120 W são uma referência arredondada com base no consumo medido durante uma impressão em PLA. [Teste de consumo da AD5X](https://www.china-gadgets.de/flashforge-ad5x-im-test-vom-release-flop-zum-heimlichen-amazon-bestseller/)
 
 Em **Arquivos**, **Preparar impressão** e **Impressão atual**, o painel mostra os valores de filamento e energia e soma os dois quando ambos estão disponíveis. O material usa o peso do arquivo. A energia usa a potência média multiplicada pela duração prevista. Se o arquivo da impressão atual não trouxer duração, o painel usa o tempo decorrido mais o restante informado pela AD5X, quando disponíveis. Uma peça de 100 g com duração prevista de 2 horas custa R$ 7,24 com os valores iniciais (R$ 7,00 de filamento e R$ 0,24 de energia).
+
+### Mapa da mesa e vibração
+
+A navegação mostra **Mapa da mesa** quando há uma integração configurada ou leituras salvas. Com o Moonraker configurado, a malha ativa aparece ao abrir a tela. Com o SSH configurado, clique em **Ler malha via SSH** para consultar as medidas salvas na AD5X. A API LAN documentada da porta 8898 dispara o nivelamento, mas não oferece uma rota para ler a grade de alturas. [API LAN da AD5X](https://github.com/Parallel-7/flashforge-api-docs/wiki/AD5X#http-endpoints)
+
+O painel salva medições e mostra a diferença em milímetros entre os pontos mais alto e mais baixo. Para comparar medições, use o mesmo perfil e a mesma área da mesa. O gráfico de vibração aparece quando há uma leitura salva, e os botões de leitura aparecem quando os caminhos dos CSVs estão configurados no SSH.
+
+### Arquivos e diagnóstico SSH
+
+**Sistema SSH** usa um serviço SSH já configurado na própria AD5X. O acesso deve ser possível a partir do Debian com chave e registro conhecido de host. Preencha `AD5X_SSH_USER`, `AD5X_SSH_IDENTITY` e `AD5X_SSH_KNOWN_HOSTS`. Use `AD5X_SSH_PORT` se a porta for diferente de 22. O painel usa o mesmo endereço `AD5X_HOST` da conexão LAN.
+
+Com o SSH configurado, **Ler malha via SSH** procura `printer.cfg` em `/opt/config`, `/root/printer_data/config` e `/usr/data/config` e exibe a primeira malha válida. Para usar um local específico, preencha `AD5X_SSH_CONFIG_PATH` com o caminho absoluto na impressora. O backup de configuração fica disponível quando esse caminho foi informado. [Busca de arquivos do Calibration Assistant](https://github.com/lDOCI/Flashforge-Calibration-Assistant-v2/blob/39a115aa16493efc85eaeb9fff04bc2d85b14ce1/flashforge_app/ui/views/ssh_tab.py)
+
+Informe os caminhos reais da sua instalação em `AD5X_SSH_FILES_DIR`, `AD5X_SSH_USB_DIR`, `AD5X_SSH_LOG_PATH` e `AD5X_SSH_SHAPER_X` / `AD5X_SSH_SHAPER_Y` para ativar as ferramentas correspondentes. Use os caminhos absolutos dos arquivos ou diretórios na impressora. O gerenciador oferece leitura, download, renomear e excluir arquivos de impressão nas pastas configuradas. O reinício fica condicionado ao estado ocioso da AD5X.
+
+No Docker, coloque a chave e o `known_hosts` em uma pasta privada, monte-a em `/run/ad5x-ssh` somente para leitura e informe esses caminhos internos no `.env`. O usuário `node` do contêiner precisa conseguir ler os arquivos. Exemplo de argumento adicional do `docker run`:
+
+```bash
+--mount "type=bind,source=/caminho/absoluto/ssh,target=/run/ad5x-ssh,readonly"
+```
+
+Com Compose, defina `AD5X_SSH_DIR` com a pasta do host e execute `docker compose -f compose.yaml -f compose.ssh.yaml up -d --build`. O `deploy.sh` usa a pasta `ssh` ao lado do `ad5x-dashboard.env`, quando ela existe. Mantenha o painel na rede privada ou na VPN, já que ele controla a impressora e pode baixar arquivos e logs.
+
+### Integração opcional com Moonraker
+
+Se a AD5X já usa Z-Mod com Moonraker, defina `AD5X_MOONRAKER_URL` com a origem local (por exemplo `http://IP_DA_AD5X:7125`) e, quando necessário, `AD5X_MOONRAKER_KEY`. A tela da mesa consulta a malha ativa e os perfis e oferece nivelamento, PID e calibração de vibração conforme os recursos detectados. O painel envia a chave apenas do servidor para o Moonraker configurado. [Calibrações do Z-Mod](https://wiki.zmod.link/SetupCalibrations/) · [API do Moonraker](https://moonraker.readthedocs.io/en/latest/external_api/printer/)
 
 ## Referência da comunicação com a AD5X
 
@@ -186,6 +214,7 @@ Em **Arquivos**, **Preparar impressão** e **Impressão atual**, o painel mostra
 | `POST /gcodeList` | Arquivos recentes e dados de filamento |
 | `GET /getThum` e `POST /gcodeThumb` | Prévia do trabalho e miniaturas de arquivos |
 | `POST /printGcode` | Início de um arquivo salvo na impressora |
-| `POST /control` | Ajustes, pausa, retomada e cancelamento |
+| `POST /uploadGcode` | Envio de arquivo fatiado para o armazenamento |
+| `POST /control` | Impressão, calibração, ajustes, IFS e confirmação de mesa livre |
 
 Os detalhes da API LAN vêm da documentação comunitária. [API HTTP](https://github.com/Parallel-7/flashforge-api-docs/wiki/HTTP-REST-API) · [AD5X e IFS](https://github.com/Parallel-7/flashforge-api-docs/wiki/AD5X)

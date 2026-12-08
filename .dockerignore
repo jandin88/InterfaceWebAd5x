@@ -1,5 +1,9 @@
 *
 !server.mjs
 !panel-state.mjs
+!lan-upload.mjs
+!lan-tools.mjs
+!ssh-tools.mjs
+!mesh-tools.mjs
 !public/
 !public/**

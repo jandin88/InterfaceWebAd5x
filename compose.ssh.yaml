@@ -1,0 +1,7 @@
+services:
+  ad5x-dashboard:
+    volumes:
+      - type: bind
+        source: ${AD5X_SSH_DIR:?Indique a pasta local com a chave SSH e o known_hosts}
+        target: /run/ad5x-ssh
+        read_only: true

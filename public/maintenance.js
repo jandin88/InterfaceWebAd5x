@@ -1,4 +1,5 @@
 import { isCalibrating, stateLabel } from './printer-state.js';
+import { initializePalette } from './appearance-palette.js';
 
 const el = id => document.getElementById(id);
 const put = (id, text) => { el(id).textContent = text; };
@@ -19,17 +20,7 @@ let refreshing = false;
 let sending = false;
 let timer;
 
-try {
-  const appearance = JSON.parse(localStorage.getItem('ad5x-appearance'));
-  const system = matchMedia('(prefers-color-scheme: dark)');
-  const applyTheme = () => {
-    document.documentElement.dataset.theme = appearance?.theme === 'system' ? (system.matches ? 'dark' : 'light') : appearance?.theme ?? 'dark';
-  };
-  applyTheme();
-  if (appearance?.theme === 'system') system.addEventListener('change', applyTheme);
-  document.documentElement.dataset.accent = appearance?.accent ?? 'blue';
-  document.documentElement.dataset.density = appearance?.density ?? 'comfortable';
-} catch {}
+initializePalette();
 
 async function request(path, body) {
   const response = await fetch(`/api/${path}`, {
@@ -44,6 +35,11 @@ async function request(path, body) {
 function renderControls() {
   const light = printer?.light;
   const hasLight = typeof light === 'boolean';
+  if (printer) {
+    el('light-control').hidden = !hasLight;
+    el('home-control').hidden = !printer.homeSupported;
+    el('maintenance-controls').hidden = !hasLight && !printer.homeSupported;
+  }
   lightButton.disabled = sending || !hasLight;
   lightButton.textContent = hasLight ? (light ? 'Desligar luz' : 'Ligar luz') : 'Alterar luz';
   put('light-state', hasLight ? (light ? 'Ligada' : 'Desligada') : 'Estado da luz indisponível.');

@@ -1,5 +1,6 @@
 import { isCalibrating, stateLabel } from './printer-state.js';
 import { currentPrintInputs, estimatePrintCosts } from './print-cost.mjs';
+import { appearanceKey, applyPalette, systemDarkTheme } from './appearance-palette.js';
 
 const el = id => document.getElementById(id);
 const put = (id, text) => { el(id).textContent = text; };
@@ -52,28 +53,35 @@ lastJobThumbnail.addEventListener('load', () => { lastJobThumbnail.hidden = fals
 lastJobThumbnail.addEventListener('error', () => { lastJobThumbnail.hidden = true; });
 
 const appearanceOptions = {
-  theme: ['dark', 'light', 'system', 'oled', 'ocean', 'forest', 'sand'],
-  accent: ['blue', 'mint', 'amber', 'violet', 'rose'],
+  theme: ['light', 'dark', 'system', 'oled', 'ocean', 'forest', 'sand'],
+  accent: ['mint', 'blue', 'amber', 'violet', 'rose'],
   density: ['comfortable', 'compact'],
   files: ['gallery', 'list'],
   chart: ['10', '5', '30'],
 };
 const configurablePanels = ['temperature-panel', 'filament-panel', 'last-job-panel', 'file-panel', 'queue-panel', 'history-panel'];
-const appearanceKey = 'ad5x-appearance';
 const appearanceForm = el('appearance-form');
-const systemDarkTheme = matchMedia('(prefers-color-scheme: dark)');
+const workspaceLinks = [...document.querySelectorAll('.workspace-nav a[href="/"], .workspace-nav a[href^="/#"]')];
 let chartMinutes = 10;
 
 function applyTheme() {
-  const theme = el('appearance-theme').value;
-  document.documentElement.dataset.theme = theme === 'system' ? (systemDarkTheme.matches ? 'dark' : 'light') : theme;
+  applyPalette({ theme: el('appearance-theme').value, accent: el('appearance-accent').value, density: el('appearance-density').value });
+}
+
+function syncWorkspaceSelection() {
+  const section = workspaceLinks.find(link => !link.hidden && link.hash && link.hash === window.location.hash);
+  for (const link of workspaceLinks) {
+    if (link === section) link.setAttribute('aria-current', 'location');
+    else if (!section && !link.hash) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
 }
 
 function applyAppearance(saved) {
   for (const [name, options] of Object.entries(appearanceOptions)) {
     const value = options.includes(saved?.[name]) ? saved[name] : options[0];
     el(`appearance-${name}`).value = value;
-    if (name !== 'theme' && name !== 'chart') document.documentElement.dataset[name] = value;
+    if (name === 'files') document.documentElement.dataset.files = value;
   }
   applyTheme();
   chartMinutes = Number(el('appearance-chart').value);
@@ -81,9 +89,10 @@ function applyAppearance(saved) {
     const visible = saved?.panels?.[id] !== false;
     el(`appearance-show-${id}`).checked = visible;
     el(id).hidden = !visible;
-    const link = document.querySelector(`.dashboard-toolbar a[href="#${id}"]`);
+    const link = workspaceLinks.find(link => link.hash === `#${id}`);
     if (link) link.hidden = !visible;
   }
+  syncWorkspaceSelection();
   renderTemperatures();
 }
 
@@ -95,6 +104,7 @@ function saveAppearance() {
 }
 
 try { applyAppearance(JSON.parse(localStorage.getItem(appearanceKey))); } catch { applyAppearance(); }
+window.addEventListener('hashchange', syncWorkspaceSelection);
 el('appearance-open').addEventListener('click', () => el('appearance-dialog').showModal());
 el('appearance-reset').addEventListener('click', () => { applyAppearance(); saveAppearance(); });
 appearanceForm.addEventListener('change', saveAppearance);
@@ -290,11 +300,14 @@ function renderIfs(data) {
 
 function renderJobState(data) {
   const state = typeof data?.state === 'string' ? data.state.trim().toLowerCase() : '';
-  const label = stateLabel(state);
-  const calibrating = isCalibrating(state);
+  const { kind, phase } = data?.calibration ?? {};
+  const calibrationName = kind === 'level' ? 'Nivelamento da mesa' : kind === 'vibration' ? 'Compensação de vibração' : '';
+  const calibrating = isCalibrating(state) || (state === 'busy' && phase === 'running' && Boolean(calibrationName));
+  const label = calibrating ? ['Calibrando', calibrationName].filter(Boolean).join(' · ') : stateLabel(state);
   el('calibration-activity').hidden = !calibrating;
   el('connection').toggleAttribute('data-calibrating', calibrating);
-  el('job-state').dataset.state = state;
+  if (calibrating) put('calibration-title', label);
+  el('job-state').dataset.state = calibrating ? 'calibrate_doing' : state;
   put('job-state', label);
   return label;
 }
@@ -512,9 +525,10 @@ function renderAdjustments(data) {
   const wasEnabled = canAdjust;
   adjustReading = data;
   canAdjust = data?.state === 'printing' && !data.error;
+  el('printing-adjustments').hidden = !canAdjust;
   el('adjust-fields').disabled = !canAdjust || adjusting;
   renderAdjustmentValues();
-  if (!adjusting && wasEnabled !== canAdjust) put('adjust-message', canAdjust ? '' : 'Disponível durante uma impressão sem erro ativo.');
+  if (!adjusting && wasEnabled !== canAdjust) put('adjust-message', '');
 }
 
 adjustSetting.addEventListener('change', () => {
@@ -756,6 +770,7 @@ el('print-form').addEventListener('submit', async event => {
 
 let timer;
 let busy = false;
+let connectionFailures = 0;
 let filesAt = 0;
 let updated;
 let previewFile;
@@ -790,6 +805,50 @@ function filterFiles() {
 }
 
 el('file-search').addEventListener('input', filterFiles);
+
+el('file-upload-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = el('file-upload-input');
+  const button = el('file-upload-button');
+  const file = input.files[0];
+  if (!file || button.disabled) return;
+  if (!/\.(3mf|gcode|gx)$/i.test(file.name) || !file.size || file.size > 250 * 1024 * 1024) {
+    put('file-upload-message', 'Escolha um arquivo .3mf, .gcode ou .gx de até 250 MB.');
+    return;
+  }
+  const progress = el('file-upload-progress');
+  input.disabled = button.disabled = true;
+  progress.value = 0;
+  progress.hidden = false;
+  put('file-upload-message', 'Preparando envio…');
+  const request = new XMLHttpRequest();
+  request.open('POST', `/api/files/upload?${new URLSearchParams({ name: file.name })}`);
+  request.setRequestHeader('Content-Type', 'application/octet-stream');
+  request.responseType = 'json';
+  request.timeout = 305000;
+  request.upload.addEventListener('progress', event => {
+    if (event.lengthComputable) progress.value = 100 * event.loaded / event.total;
+    put('file-upload-message', progress.value === 100 ? 'Aguardando confirmação da AD5X…' : 'Enviando arquivo…');
+  });
+  request.addEventListener('load', () => {
+    if (request.status !== 200 || request.response?.ok !== true) {
+      put('file-upload-message', request.response?.error ?? 'A impressora não confirmou o envio.');
+      return;
+    }
+    input.value = '';
+    put('file-upload-message', `${file.name} enviado. Escolha os canais do arquivo quando ele aparecer na lista.`);
+    filesAt = 0;
+    refresh(true);
+  });
+  for (const event of ['error', 'timeout', 'abort']) {
+    request.addEventListener(event, () => put('file-upload-message', 'Envio interrompido. Confira a lista da AD5X antes de tentar novamente.'));
+  }
+  request.addEventListener('loadend', () => {
+    progress.hidden = true;
+    input.disabled = button.disabled = false;
+  });
+  request.send(file);
+});
 
 function renderFileCost(description) {
   const { label, amount, detail } = printCostView({ weight: Number(description.dataset.weight), time: Number(description.dataset.time) });
@@ -1002,8 +1061,11 @@ async function refresh(manual = false) {
   busy = true;
   clearTimeout(timer);
   el('refresh').disabled = true;
+  let nextRead = 5000;
   try {
     const data = await read('/api/status');
+    connectionFailures = 0;
+    if (!readyStates.has(data.state)) nextRead = 2000;
     const changedJob = data.canCancel && data.file !== printerReading?.file;
     const at = Date.now();
     const stateLabel = renderJobState(data);
@@ -1032,6 +1094,8 @@ async function refresh(manual = false) {
       }
     }
   } catch (error) {
+    connectionFailures = Math.min(connectionFailures + 1, 4);
+    nextRead = Math.min(5000 * (2 ** connectionFailures), 60000);
     renderJobState();
     renderIfs();
     renderJobControls();
@@ -1052,7 +1116,7 @@ async function refresh(manual = false) {
     refreshWorkspace(manual);
     busy = false;
     el('refresh').disabled = false;
-    timer = setTimeout(refresh, 5000);
+    timer = setTimeout(refresh, nextRead);
   }
 }
 
